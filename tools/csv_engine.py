@@ -14,7 +14,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 MAX_FILE_BYTES = 200 * 1024 * 1024
 MAX_ROWS = 500_000
@@ -194,11 +194,13 @@ def looksLikeEpoch(name, values):
 
 # ------------------------------------------------------------ reading one file
 class Issue:
-	__slots__ = ("fileName", "fileId", "line", "level", "text", "before", "after")
+	__slots__ = ("fileName", "fileId", "line", "level", "text", "before", "after", "row")
 
 	def __init__(self, fileName, line, level, text, before="", after=""):
 		self.fileName, self.fileId, self.line, self.level, self.text = fileName, None, line, level, text
 		self.before, self.after = before[:2000], after[:2000]
+		# the blended row it's about, if any
+		self.row = None
 
 
 class ParsedFile:
@@ -478,15 +480,19 @@ class Column:
 		self.spellings = {name}
 		self.files = set()
 		self.epoch = False
+		# made by a blend, not read from a file
+		self.made = False
 
 
 class Row:
-	__slots__ = ("values", "raw", "fileId", "line", "flag")
+	__slots__ = ("values", "raw", "fileId", "line", "flag", "files")
 
 	def __init__(self, values, fileId, line, flag):
 		self.values, self.fileId, self.line, self.flag = values, fileId, line, flag
 		# column -> the epoch text it had before conversion
 		self.raw = None
+		# ids of the files a blended row came from
+		self.files = None
 
 
 class Table:
@@ -499,13 +505,36 @@ class Table:
 		self.issues = []
 		self.useLocal = False
 		self.nextId = 1
+		# rows held outside the table, such as blended ones, that column changes must reach too
+		self.others = lambda: ()
+
+	def allRows(self):
+		mine = set(self.rows)
+		return self.rows + [r for r in self.others() if r not in mine]
 
 	def findColumn(self, name):
 		key = headerKey(name)
 		for i, column in enumerate(self.columns):
-			if column.key == key and not column.builtIn:
+			if column.key == key and not column.builtIn and not column.made:
 				return i
 		return None
+
+	def padRows(self):
+		width = len(self.columns)
+		for row in self.allRows():
+			if len(row.values) < width:
+				row.values.extend([""] * (width - len(row.values)))
+
+	def makeColumn(self, name):
+		"""A column for blended values. Returns its index; blending again uses the same one."""
+		for i, column in enumerate(self.columns):
+			if column.made and column.name == name:
+				return i
+		if len(self.columns) >= MAX_COLUMNS:
+			raise CsvError("That would pass the limit of %s columns." % format(MAX_COLUMNS, ","))
+		self.columns.append(Column(name))
+		self.columns[-1].made = True
+		return len(self.columns) - 1
 
 	def addFile(self, parsed, convertEpoch=True):
 		"""Merge a parsed file in. Returns (file id, indexes of the columns that are new)."""
@@ -531,10 +560,7 @@ class Table:
 			self.columns[at].spellings.add(name)
 			self.columns[at].files.add(fileId)
 			target.append(at)
-		if added:
-			padding = [""] * len(added)
-			for row in self.rows:
-				row.values.extend(padding)
+		self.padRows()
 		blank = [""] * len(self.columns)
 		blank[0] = parsed.name
 		newRows = []
@@ -567,7 +593,7 @@ class Table:
 	def convertEpoch(self, at, rows=None):
 		"""Turn epoch values into dates. The unit is read per value, so seconds and milliseconds can be mixed."""
 		count, kinds = 0, set()
-		for row in self.rows if rows is None else rows:
+		for row in self.allRows() if rows is None else rows:
 			parts = epochParts(row.values[at])
 			if parts:
 				if row.raw is None:
@@ -581,14 +607,14 @@ class Table:
 		return count, sorted(kinds)
 
 	def renderEpoch(self, at):
-		held = [(row, epochParts(row.raw[at])) for row in self.rows if row.raw and at in row.raw]
+		held = [(row, epochParts(row.raw[at])) for row in self.allRows() if row.raw and at in row.raw]
 		# one layout for the whole column: milliseconds show everywhere or nowhere
 		showMillis = any(parts[2] >= 1000 for _, parts in held)
 		for row, parts in held:
 			row.values[at] = epochText(parts, self.useLocal, showMillis)
 
 	def revertEpoch(self, at):
-		for row in self.rows:
+		for row in self.allRows():
 			if row.raw and at in row.raw:
 				row.values[at] = row.raw.pop(at)
 		self.columns[at].epoch = False
@@ -602,7 +628,7 @@ class Table:
 	def mergeColumns(self, source, target):
 		"""Move source's values into target where target is blank. Returns (moved rows, clashes left behind)."""
 		moved, clashes = [], 0
-		for row in self.rows:
+		for row in self.allRows():
 			value = row.values[source]
 			if not value:
 				continue
@@ -965,7 +991,7 @@ def buildMarkdown(title, kicker="", subtitle="", view=None, maxRows=500, charts=
 		if any(view.table.columns[c].epoch for c in view.order):
 			out += ["Converted times are in %s." % ("local time" if useLocal else "UTC"), ""]
 	if sources and view is not None:
-		used = Counter(r.fileId for r in view.shown)
+		used = Counter(f for r in view.shown for f in r.files or (r.fileId,))
 		names = [(view.table.files[f]["name"], n) for f, n in sorted(used.items()) if f in view.table.files]
 		if names:
 			out += ["## Data files", ""] + mdTable([["File", "Rows used"]] + [[n, format(c, ",")] for n, c in names])

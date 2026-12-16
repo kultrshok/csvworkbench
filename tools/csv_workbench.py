@@ -4,6 +4,7 @@
 Everything runs on this computer: no network, no accounts, no telemetry.
 """
 
+import hashlib
 import json
 import os
 import queue
@@ -20,6 +21,7 @@ sys.path.insert(0, str(HERE))
 
 from PIL import Image, ImageTk
 
+import blend
 import chart_draw
 import csv_engine as engine
 from grid import Grid
@@ -28,6 +30,7 @@ APP = "CSV Workbench"
 FILE_TYPES = [("CSV and text tables", "*.csv *.tsv *.txt"), ("All files", "*.*")]
 CSV_EXT = {".csv", ".tsv", ".txt"}
 MAX_UNDO = 30
+MAX_SAVED_BLENDS = 200
 NONE = "(none)"
 
 
@@ -35,6 +38,8 @@ NONE = "(none)"
 DEFAULT_SETTINGS = {
 	"lastDir": "", "geometry": "1400x860", "localTime": False, "freezeHeader": True,
 	"repair": True, "unwrap": True, "epoch": True, "hasHeader": True,
+	# how each system's export was linked last time
+	"blends": {},
 }
 
 
@@ -43,7 +48,7 @@ def settingsPath():
 
 
 def loadSettings():
-	settings = dict(DEFAULT_SETTINGS)
+	settings = dict(DEFAULT_SETTINGS, blends={})
 	try:
 		stored = json.loads(settingsPath().read_text(encoding="utf-8"))
 	except (OSError, ValueError):
@@ -111,6 +116,8 @@ class App:
 		self.source = engine.View(self.table)
 		self.source.order = [0]
 		self.builder = engine.View(self.table)
+		self.table.others = lambda: self.builder.rows
+		self.blendIssues = []
 		self.queue = queue.Queue()
 		self.busy = False
 		self.undoStack = []
@@ -210,6 +217,7 @@ class App:
 		ttk.Button(bar, text="▼ Add columns", command=self.addPickedColumns).pack(side="left")
 		ttk.Button(bar, text="▼ Add rows", command=self.addPickedRows).pack(side="left", padx=4)
 		ttk.Button(bar, text="▲ Take out", command=lambda: self.removePicked(self.builderGrid)).pack(side="left")
+		ttk.Button(bar, text="Blend files...", command=self.startBlend).pack(side="left", padx=(4, 0))
 		ttk.Button(bar, text="Start over", command=self.clearBuilder).pack(side="left", padx=4)
 		ttk.Button(bar, text="Report...", command=self.showReport).pack(side="right")
 		ttk.Button(bar, text="Save new CSV...", command=self.saveCsv).pack(side="right", padx=4)
@@ -218,7 +226,7 @@ class App:
 		# last in, so a long label gives way to the buttons
 		self.builderLabel = ttk.Label(bar, text="New CSV")
 		self.builderLabel.pack(side="left", padx=12, fill="x", expand=True)
-		hint = "The new CSV. Drag column headers or rows down here, or pick them above and use the Add buttons.\nAdding columns first brings every row showing above. Adding rows first brings every column showing above."
+		hint = "The new CSV. Drag column headers or rows down here, or pick them above and use the Add buttons.\nAdding columns first brings every row showing above. Adding rows first brings every column showing above.\nBlend files makes one row for each host, IP address or other field, with the matching data from every file."
 		self.builderGrid = Grid(bottom, self.builder, self, hint)
 		self.builderGrid.pack(fill="both", expand=True)
 		self.setFreeze()
@@ -315,12 +323,15 @@ class App:
 		"""Save both views, the row list and the column names. `extra` is a function that undoes changed cells."""
 		views = [(v, list(v.order), list(v.rows), dict(v.filters), list(v.sorts)) for v in (self.source, self.builder)]
 		names = [(c, c.name) for c in self.table.columns]
-		rows = self.table.rows
+		rows, blendIssues = self.table.rows, self.blendIssues
 
 		def back():
 			if extra:
 				extra()
 			self.table.rows = rows
+			if self.blendIssues is not blendIssues:
+				self.blendIssues = blendIssues
+				self.fillFixes()
 			for column, name in names:
 				column.name = name
 			for view, order, viewRows, filters, sorts in views:
@@ -334,6 +345,9 @@ class App:
 		if self.undoStack:
 			label, back = self.undoStack.pop()
 			back()
+			self.table.padRows()
+			# rows that come back may have been drawn in another time zone
+			self.table.setTimeZone(self.table.useLocal)
 			self.refresh()
 			self.say("Undid: " + label)
 		if not self.undoStack:
@@ -414,6 +428,15 @@ class App:
 					self.importTally["errors"].append(message[1])
 				elif message[0] == "imported":
 					self.finishImport()
+				elif message[0] == "linked":
+					self.endBusy()
+					self.showBlend(message[1])
+				elif message[0] == "blended":
+					self.finishBlend(*message[1:])
+				elif message[0] == "failed":
+					self.endBusy()
+					self.say("That didn't work.")
+					self.fail(message[1])
 				elif message[0] == "pdf":
 					self.finishPdf(*message[1:])
 		except queue.Empty:
@@ -446,26 +469,37 @@ class App:
 			self.sidePanel.select(1)
 		if tally["skipped"]:
 			text += " Skipped %s already in or not CSV." % plural(tally["skipped"], "file")
+		if len(self.table.files) > 1:
+			text += " Blend files... collapses them to one row per host, IP or other field."
 		self.say(text)
 		if tally["errors"]:
 			self.fail("\n".join(tally["errors"][:12]))
 
 	def removeFile(self):
+		if self.busy:
+			self.say("Still busy with the last job.")
+			return
 		picked = self.fileTree.selection()
 		if not picked:
 			self.say("Pick a file in the list first.")
 			return
 		names = ", ".join(self.table.files[int(i)]["name"] for i in picked)
-		if not messagebox.askyesno(APP, "Take %s out of this session? The file on disk isn't touched." % names, parent=self.root):
-			return
 		gone = {int(i) for i in picked}
+		blended = any(gone.intersection(r.files or ()) for r in self.builder.rows)
+		question = "Take %s out of this session? The file on disk isn't touched." % names
+		if blended:
+			question += " The new CSV was blended from it, so that gets emptied too."
+		if not messagebox.askyesno(APP, question, parent=self.root):
+			return
+		if blended:
+			self.builder.order, self.builder.rows, self.builder.filters, self.builder.sorts, self.blendIssues = [], [], {}, [], []
 		for fileId in gone:
 			self.table.removeFile(fileId)
 			self.fileTree.delete(str(fileId))
 		self.source.rows = self.table.rows
 		self.builder.rows = [r for r in self.builder.rows if r.fileId not in gone]
 		# columns that only those files had go too
-		empty = {i for i, c in enumerate(self.table.columns) if not c.builtIn and not c.files}
+		empty = {i for i, c in enumerate(self.table.columns) if not c.builtIn and not c.files and not c.made}
 		for view in (self.source, self.builder):
 			view.order = [c for c in view.order if c not in empty]
 			view.filters = {c: f for c, f in view.filters.items() if c not in empty}
@@ -488,7 +522,12 @@ class App:
 			for issue in mine:
 				item = self.fixTree.insert("", "end", values=(issue.line or "", issue.text), tags=(issue.level,))
 				self.fixItems[item] = issue
-		checks = sum(1 for i in self.table.issues if i.level == "check")
+		if self.blendIssues:
+			self.fixTree.insert("", "end", values=("", "Blended rows"))
+		for issue in self.blendIssues:
+			item = self.fixTree.insert("", "end", values=("", issue.text), tags=(issue.level,))
+			self.fixItems[item] = issue
+		checks = sum(1 for i in self.table.issues + self.blendIssues if i.level == "check")
 		self.sidePanel.tab(1, text=" Fixes (%s) " % format(checks, ",") if checks else " Fixes ")
 
 	def onFix(self, _event=None):
@@ -498,13 +537,15 @@ class App:
 			return
 		text = issue.text
 		if issue.before:
-			text += "\n\nIn the file:\n" + issue.before[:600]
+			text += ("\n\n" if issue.row else "\n\nIn the file:\n") + issue.before[:600]
 		if issue.after:
-			text += "\n\nNow:\n" + issue.after[:600]
+			text += ("\n\n" if issue.row else "\n\nNow:\n") + issue.after[:600]
 		self.fixText.configure(state="normal")
 		self.fixText.delete("1.0", "end")
 		self.fixText.insert("1.0", text)
 		self.fixText.configure(state="disabled")
+		if issue.row in self.builder.shown:
+			self.builderGrid.goTo(self.builder.shown.index(issue.row))
 		if issue.line:
 			for index, row in enumerate(self.source.shown):
 				if row.fileId == issue.fileId and row.line == issue.line:
@@ -675,10 +716,56 @@ class App:
 		self.refresh()
 		self.say("Hid %s. Columns... brings them back." % plural(len(columns), "column"))
 
+	def startBlend(self):
+		"""Look for the linking field on a thread, then open the Blend window."""
+		if self.busy:
+			self.say("Still busy with the last job.")
+			return
+		if len({r.fileId for r in self.source.shown}) < 2:
+			self.say("Blending needs rows from at least two files showing above.")
+			return
+		self.setBusy("Looking for the field that links the files...")
+		rows, columns = list(self.source.shown), list(self.source.order)
+
+		def look():
+			linker = blend.Linker(self.table, rows, columns)
+			if linker.isSure():
+				# the window asks for this first, so have it ready
+				linker.resolve(linker.options[0][1])
+			return ("linked", linker)
+
+		self.runJob(look)
+
+	def runJob(self, job):
+		def work():
+			try:
+				self.queue.put(job())
+			except engine.CsvError as error:
+				self.queue.put(("failed", str(error)))
+			except Exception as error:
+				self.queue.put(("failed", "Something went wrong (%s)." % type(error).__name__))
+
+		threading.Thread(target=work, daemon=True).start()
+
+	def finishBlend(self, result, name, matchedBy):
+		self.endBusy()
+		self.remember("blend files")
+		self.builder.rows, self.builder.order, self.builder.filters, self.builder.sorts = result.rows, result.order, {}, []
+		for c in {c for r in result.rows if r.raw for c in r.raw}:
+			self.table.columns[c].epoch = True
+		self.table.setTimeZone(self.table.useLocal)
+		self.blendIssues = result.issues
+		self.builderGrid.widths.clear()
+		self.refresh()
+		self.fillFixes()
+		self.say("Blended %s into %s, one for each %s. Undo brings back what was there." % (plural(result.stats["rowsIn"], "row"), format(result.stats["rowsOut"], ","), name))
+		self.showSummary(result, matchedBy)
+
 	def clearBuilder(self):
 		if self.builder.order or self.builder.rows:
 			self.remember("start over")
-			self.builder.order, self.builder.rows, self.builder.filters, self.builder.sorts = [], [], {}, []
+			self.builder.order, self.builder.rows, self.builder.filters, self.builder.sorts, self.blendIssues = [], [], {}, [], []
+			self.fillFixes()
 			self.refresh()
 
 	def clearView(self, view):
@@ -795,7 +882,7 @@ class App:
 		self.say("Turned %s (%s) into dates." % (plural(count, "epoch time"), ", ".join(kinds)))
 
 	def epochBack(self, column):
-		rows = [r for r in self.table.rows if r.raw and column in r.raw]
+		rows = [r for r in self.table.allRows() if r.raw and column in r.raw]
 		self.table.revertEpoch(column)
 		self.remember("put epoch back", lambda: self.table.convertEpoch(column, rows))
 		self.refresh()
@@ -903,6 +990,206 @@ class App:
 		fill()
 		ttk.Button(box.buttons, text="Show only common columns", command=lambda: setShown([0] + self.table.commonColumns())).pack(side="left")
 		ttk.Button(box.buttons, text="Show all", command=lambda: setShown([i for i, c in enumerate(self.table.columns) if c.files or c.builtIn])).pack(side="left", padx=4)
+		box.show()
+
+	def showBlend(self, linker):
+		ask, missing, leaveOut, noTime = "(pick a field)", "(not in this file)", "(leave this file out)", "(none)"
+		modes = {"one": "One column", "each": "One, plus one per file", "apart": "Kept separate"}
+		columns, files, options = self.table.columns, linker.files, {o[0]: o[1] for o in linker.options}
+		saved = {f: self.settings["blends"].get(self.layoutOf(linker, f)) for f in files}
+		known = all(isinstance(entry, dict) for entry in saved.values()) and len({str(entry.get("goal")) for entry in saved.values()}) == 1
+		sure = known or linker.isSure()
+		box = Popup(self, "Blend files")
+		top = ttk.Frame(box.body)
+		top.pack(fill="x")
+		ttk.Label(top, text="Make one row for each", font=self.sourceGrid.bold).pack(side="left")
+		goal = ttk.Combobox(top, values=list(options), state="readonly", width=30)
+		goal.pack(side="left", padx=8)
+		head = tk.StringVar()
+		title = ttk.Label(box.body, textvariable=head)
+		title.pack(anchor="w", pady=(4, 8))
+
+		# a long file list scrolls
+		holder = ttk.Frame(box.body)
+		holder.pack(fill="x")
+		canvas = tk.Canvas(holder, highlightthickness=0, background=ttk.Style(self.root).lookup("TFrame", "background") or "#f0f0f0")
+		bar = ttk.Scrollbar(holder, orient="vertical", command=canvas.yview)
+		canvas.configure(yscrollcommand=bar.set)
+		form = ttk.Frame(canvas)
+		canvas.create_window(0, 0, anchor="nw", window=form)
+		for i, text in enumerate(("File", "Field that links it", "Time of each row", "")):
+			ttk.Label(form, text=text, foreground="#555").grid(row=0, column=i, sticky="w", padx=8 if i else 0)
+		chosen, times, counts = {}, {}, {}
+		for i, f in enumerate(files, 1):
+			ttk.Label(form, text=self.table.files[f]["name"][:44]).grid(row=i, column=0, sticky="w", pady=2)
+			chosen[f], counts[f] = tk.StringVar(value=ask), tk.StringVar()
+			times[f] = tk.StringVar(value=noTime if linker.times[f] is None else columns[linker.times[f]].name)
+			names = [columns[c].name for c in linker.columns[f]]
+			for at, variable, choices, width in ((1, chosen[f], names + [missing, leaveOut], 26), (2, times[f], names + [noTime], 22)):
+				field = ttk.Combobox(form, textvariable=variable, values=choices, state="readonly", width=width)
+				field.grid(row=i, column=at, padx=8, pady=2)
+				# the wheel must not change a choice by accident
+				field.bind("<MouseWheel>", lambda e: "break")
+				if at == 1:
+					field.bind("<<ComboboxSelected>>", lambda e, f=f: pick(f))
+			ttk.Label(form, textvariable=counts[f], width=30).grid(row=i, column=3, sticky="w")
+
+		helpers = tk.BooleanVar(value=True)
+		ttk.Checkbutton(box.body, text="Place rows without it by another id (serial, asset tag, MAC, host name, IP, email) when that points to one record", variable=helpers, command=lambda: fill()).pack(anchor="w", pady=(8, 0))
+		row = ttk.Frame(box.body)
+		row.pack(fill="x", pady=(8, 0))
+		ttk.Label(row, text="When values differ, keep").pack(side="left")
+		keep = ttk.Combobox(row, values=["the newest", "all of them, newest first"] + ["%d. %s" % (i, self.table.files[f]["name"]) for i, f in enumerate(files, 1)], state="readonly", width=34)
+		keep.current(0 if any(c is not None for c in linker.times.values()) else 2)
+		keep.pack(side="left", padx=8)
+		ttk.Label(box.body, text="Columns that several files have. Double-click one to change how it comes out:").pack(anchor="w", pady=(10, 2))
+		frame, tree = self.makeTree(box.body, (("Column", 190, "w"), ("Also called", 250, "w"), ("In the new CSV", 190, "w")), height=7)
+		frame.pack(fill="both", expand=True)
+		state = {"links": {}, "shared": [], "modes": {}}
+
+		def readColumn(f, variable):
+			return next((c for c in linker.columns[f] if columns[c].name == variable.get()), None)
+
+		def fill():
+			links = state["links"] = {f: readColumn(f, chosen[f]) for f in files if chosen[f].get() != leaveOut}
+			linked = any(c is not None for c in links.values())
+			ready = len(links) > 1 and linked and all(chosen[f].get() != ask for f in links)
+			for f in files:
+				counts[f].set("")
+			if linked:
+				keys = linker.resolve(links, helpers.get())[0]
+				seen = engine.Counter(k for mine in keys.values() for k in set(mine) if k)
+				for f, mine in keys.items():
+					counts[f].set("%s of %s rows match" % (format(sum(1 for k in mine if k and seen[k] > 1), ","), format(len(mine), ",")))
+			state["shared"] = linker.shared(links)
+			tree.delete(*tree.get_children())
+			for i, entry in enumerate(state["shared"]):
+				entry["mode"] = state["modes"].get(entry["target"], entry["mode"])
+				tree.insert("", "end", iid=str(i), values=(columns[entry["target"]].name, ", ".join(columns[c].name for c in entry["members"][1:]), modes[entry["mode"]]))
+			if not ready:
+				head.set("Which field links these files? Choose it above, or pick the one that holds the same thing in each file.")
+			elif known:
+				head.set("Set up the way you blended these exports last time. Check it, then press Blend.")
+			else:
+				head.set("Check how the files link, then press Blend. Capitals don't matter, and web01 matches web01.corp.example.")
+			title.configure(foreground="#555" if ready else "#b04a00")
+			go.configure(state="normal" if ready else "disabled")
+
+		def setLinks(picks, onlyWaiting=False):
+			kinds = {linker.kinds[c][0] for c in picks.values() if c is not None}
+			for f, c in picks.items():
+				if not onlyWaiting or (c is not None and chosen[f].get() == ask):
+					canHelp = any(linker.helpers(f, k) for k in kinds)
+					chosen[f].set(columns[c].name if c is not None else missing if canHelp else ask)
+
+		def choose(_event=None):
+			setLinks(options[goal.get()])
+			fill()
+
+		def pick(f):
+			# one answer fills in the files still waiting for one
+			column = readColumn(f, chosen[f])
+			if column is not None:
+				setLinks(linker.suggest(f, column)[0], True)
+				kind = blend.kindLabel(linker.kinds[column][0])
+				goal.set(kind if kind in options else columns[column].name)
+			fill()
+
+		def toggle(event):
+			item = tree.identify_row(event.y)
+			if item:
+				entry = state["shared"][int(item)]
+				steps = ["one", "each"] + (["apart"] if len(entry["members"]) > 1 else [])
+				state["modes"][entry["target"]] = steps[(steps.index(entry["mode"]) + 1) % len(steps)]
+				fill()
+
+		def apply():
+			links, shared = state["links"], [s for s in state["shared"] if s["mode"] != "apart"]
+			stems = engine.uniqueNames([Path(self.table.files[f]["name"]).stem[:40] for f in files])
+			try:
+				for entry in shared:
+					if entry["mode"] == "each":
+						having = [(f, stem) for f, stem in zip(files, stems) if f in links and any(c in linker.columns[f] for c in entry["members"])]
+						entry["columns"] = {f: self.table.makeColumn("%s (%s)" % (columns[entry["target"]].name, stem)) for f, stem in having}
+				matchedBy = self.table.makeColumn("Matched by")
+			except engine.CsvError as error:
+				self.fail(error)
+				return
+			self.table.padRows()
+			when = {f: readColumn(f, times[f]) for f in links}
+			rule = ("newest", "all")[keep.current()] if keep.current() < 2 else files[keep.current() - 2]
+			useHelpers, name = helpers.get(), goal.get()
+			for f, c in links.items():
+				self.settings["blends"][self.layoutOf(linker, f)] = {"goal": name, "link": "" if c is None else columns[c].key, "time": "" if when[f] is None else columns[when[f]].key}
+			for old in list(self.settings["blends"])[:-MAX_SAVED_BLENDS]:
+				del self.settings["blends"][old]
+			saveSettings(self.settings)
+			box.destroy()
+			self.setBusy("Blending...")
+			self.runJob(lambda: ("blended", blend.blendRows(linker, links, when, matchedBy, rule, shared, useHelpers), name, matchedBy))
+
+		goal.bind("<<ComboboxSelected>>", choose)
+		tree.bind("<Double-Button-1>", toggle)
+		go = ttk.Button(box.buttons, text="Blend", command=apply)
+		go.pack(side="left")
+		box.chosen, box.goal, box.go, box.keep, box.choose, box.pick, box.state, box.head = chosen, goal, go, keep, choose, pick, state, head
+		if known:
+			byKey = {f: {columns[c].key: columns[c].name for c in linker.columns[f]} for f in files}
+			goal.set(str(saved[files[0]].get("goal"))[:200])
+			for f, entry in saved.items():
+				chosen[f].set(byKey[f].get(str(entry.get("link")), missing))
+				times[f].set(byKey[f].get(str(entry.get("time")), noTime))
+		elif sure:
+			goal.current(0)
+			setLinks(linker.options[0][1])
+		fill()
+		form.update_idletasks()
+		canvas.configure(width=form.winfo_reqwidth(), height=min(form.winfo_reqheight(), 280), scrollregion=(0, 0, form.winfo_reqwidth(), form.winfo_reqheight()))
+		if form.winfo_reqheight() > 280:
+			bar.pack(side="right", fill="y")
+		canvas.pack(side="left", fill="both", expand=True)
+		self.say("Check the Blend window, then press Blend." if sure else "Choose what links the files.")
+		box.show()
+
+	def layoutOf(self, linker, f):
+		"""Names one system's export by its headers, so the same export is recognised next time. Only a hash is kept."""
+		keys = sorted(self.table.columns[c].key for c in linker.columns[f])
+		return hashlib.sha256("\n".join(keys).encode("utf-8", errors="replace")).hexdigest()[:20]
+
+	def showSummary(self, result, matchedBy):
+		stats, box = result.stats, Popup(self, "Blend summary")
+		ttk.Label(box.body, text="%s became %s." % (plural(stats["rowsIn"], "row"), format(stats["rowsOut"], ",")), font=self.sourceGrid.bold).pack(anchor="w")
+		frame, tree = self.makeTree(box.body, (("File", 230, "w"), ("Rows", 80, "e"), ("Matched another file", 140, "e"), ("Only in this file", 110, "e"), ("Nothing to match on", 140, "e")), height=min(max(len(result.files), 2), 12))
+		frame.pack(fill="both", expand=True, pady=8)
+		for name, *numbers in result.files:
+			tree.insert("", "end", values=[name] + [format(n, ",") for n in numbers])
+		lines = ["Every imported row is counted once in this table."]
+		if stats["helped"]:
+			lines.append("%s had no usable value in the linking field and were placed by another id." % plural(stats["helped"], "row"))
+		if stats["unclear"]:
+			lines.append("%s use a short host name that exists in two domains, so they were kept apart." % plural(stats["unclear"], "row"))
+		if stats["duplicates"]:
+			lines.append("%s with nothing to match on removed." % plural(stats["duplicates"], "duplicate"))
+		lines.append("%s where files disagree. The value that was kept and the others are in the list you can save." % plural(len(result.differences), "value"))
+		lines.append("The last two columns of the new CSV say how each row was matched and which files it came from.")
+		for text in lines:
+			ttk.Label(box.body, text=text).pack(anchor="w")
+
+		def save():
+			name = filedialog.asksaveasfilename(parent=box, title="Save the differences", defaultextension=".csv", filetypes=[("CSV", "*.csv")], initialdir=self.settings["lastDir"] or None, initialfile="differences.csv")
+			if name:
+				try:
+					blend.saveDifferences(name, result.differences)
+					self.say("Saved %s to %s." % (plural(len(result.differences), "difference"), name))
+				except OSError as error:
+					self.fail("Couldn't save: %s" % (error.strerror or error))
+
+		def unmatched():
+			box.destroy()
+			self.applyFilter(self.builder, matchedBy, "is one of", {"Only in one file", "Nothing to match on"})
+
+		ttk.Button(box.buttons, text="Show unmatched rows", command=unmatched).pack(side="left")
+		ttk.Button(box.buttons, text="Save differences...", command=save, state="normal" if result.differences else "disabled").pack(side="left", padx=4)
 		box.show()
 
 	def showDedupe(self, grid):

@@ -25,6 +25,7 @@ The handbook for a session changing this code without the conversation it was bu
 | File | Role |
 |---|---|
 | `tools/csv_engine.py` | Reading, repair, epoch, `Table` (merge), `View` (order, filter, sort, search), `dedupeRows`, `chartData`, `exportCsv`, `buildMarkdown`, `writeSafely` |
+| `tools/blend.py` | Header patterns, `Linker` (what links the files), `blendRows()` -> `Blend`, `saveDifferences` |
 | `tools/chart_draw.py` | `drawChart(spec, data, size)` -> Pillow picture; `pngBytes()` |
 | `tools/grid.py` | `Grid`: canvas table that draws only visible cells; selection, dragging, resizing, in-place edit |
 | `tools/csv_workbench.py` | `App` (window, jobs, undo, menus), `ChartPanel`, `Popup` |
@@ -37,6 +38,8 @@ The handbook for a session changing this code without the conversation it was bu
 - **Too many columns (`repairWide`):** drop empty extras; else re-split with `'` or a backtick as the quote; else try rejoining at every position and score each against `ColumnProfile` (share of each type in good rows, known values, length). A lead of 0.5 or more counts as sure.
 - **Merging:** columns match on `headerKey()` (letters and digits only, lower case). Column 0 is always the source file name (`builtIn`). Rows are `Row` objects shared by both views, so an edit shows in both.
 - **Epoch:** digits decide the unit (10, 13, 16, 19) per value, within 2001 to five years ahead. `looksLikeEpoch()` decides what converts by itself. The original stays in `row.raw[column]`; `renderEpoch()` redraws a column when the zone changes.
+- **Blending:** `headerKind()` names a header by pattern. `Linker` scores column pairs on shared values plus a header bonus and ranks `options`; `isSure()` decides whether to ask. `resolve()` gives every row a record key: the chosen field, else another id in the same `FAMILIES` group that points at one record only. `blendRows()` sorts each record newest first and takes the first value per column. Accuracy comes before matching more: an ambiguous id places nothing.
+- **Made columns:** `Table.makeColumn()` adds columns that belong to no file (`made`), such as `Status (scanner)`. `Table.others` lets column changes reach blended rows, which aren't in `table.rows`. Every row must be as wide as `table.columns`: call `padRows()` after adding one.
 - **Undo:** `remember(label, extra)` saves both views and the row list; `extra` undoes changed cells. Importing or taking out a file clears it.
 - **Jobs:** importing and PDF building run on a thread that posts to `App.queue`; `pump()` handles them on the Tk thread. Threads never touch widgets.
 - **Report escaping (`mdText`):** the builder decodes HTML entities and reads `\\*`; other backslash escapes print as they are, so use entities.
@@ -45,18 +48,21 @@ The handbook for a session changing this code without the conversation it was bu
 ## 5. Recipes
 
 - **New repair:** cell-level goes in `cleanCell()` (add its first character to the quick test in `readCsv`), row-level in the `readCsv` loop with `parsed.note()`. Add a test.
+- **New header spelling:** add it to the pattern in `HEADER_KINDS` (tested against tidied words, whole header) and to `test_blend.py`. Keep near misses such as Source IP out.
 - **New filter:** add to `FILTER_OPS` and `makeTest()`.
 - **New chart:** add to `KINDS`, write a `drawX(canvas, spec, data, area)`, call it from `drawChart()`.
 
 ## 6. Testing
 
-`python tests/test_engine.py` and `python tests/test_gui.py` must both pass before a version bump.
+`python tests/test_engine.py`, `python tests/test_blend.py` and `python tests/test_gui.py` must all pass before a version bump.
 
 ## 7. Backlog
 
-- Match rows side by side on a key column (a join). Not asked for yet.
+- Polars was measured for the blend (December 2026): grouping 400,000 rows takes 0.3 s in plain Python and 0.13 s in Polars, out of about 10 s, for a 51 MB package. Not worth it unless the whole engine moves.
+- Collapse to two fields at once (host and finding). Not asked for yet.
 
 ## 8. Changelog
 
+- **0.3.0:** Blend files.
 - **0.2.0:** "Written by" line in report PDFs.
 - **0.1.0:** first version.

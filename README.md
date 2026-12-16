@@ -1,8 +1,8 @@
 # CSV Workbench
 
-Version 0.2.0 · runs offline on Windows · Python 3.12 or 3.13
+Version 0.3.0 · runs offline on Windows · Python 3.12 or 3.13
 
-Import a pile of CSV files, let it repair and merge them, pick the columns and rows you want, and save a new CSV, a chart or a report.
+Import a pile of CSV files, let it repair them and blend them into one list, pick the columns and rows you want, and save a new CSV, a chart or a report.
 
 ## Start
 
@@ -11,7 +11,7 @@ Double-click **CSV Workbench.cmd**, or drop CSV files onto it. The first run ins
 ## Use
 
 1. **Import files** or **Import folder**. Every file lands in the top table.
-2. Pick what you want in the new CSV: drag column headers or rows down to the bottom table, or pick them and press **Add columns** / **Add rows**.
+2. To collapse dumps from several systems into one list, press **Blend files** (below). Otherwise pick what you want in the new CSV: drag column headers or rows down to the bottom table, or pick them and press **Add columns** / **Add rows**.
    - Adding columns first brings every row showing above, so filter first to bring fewer.
    - Adding rows first brings every column showing above.
 3. **Save new CSV**, or **Report** for the Markdown (and PDF, if ticked).
@@ -44,11 +44,38 @@ Everything it changes is listed on the **Fixes** tab with the text before and af
 
 It also works out the encoding (UTF-8, UTF-16, Windows-1252) and the separator (comma, semicolon, tab, pipe). **Import options** turns the repairs off or says the first row isn't a header; set it before importing.
 
-**Common headers:** `Host Name`, `host_name` and `HOSTNAME` become one column. **Columns** lists every header, how many files have it, and a button to show only the common ones. Headers that differ more than that (`src` and `Source IP`) are joined by hand with **Combine into** on the header menu. Rows are stacked, not matched side by side.
+**Common headers:** `Host Name`, `host_name` and `HOSTNAME` become one column. **Columns** lists every header, how many files have it, and a button to show only the common ones. Headers that differ more than that (`src` and `Source IP`) are joined by hand with **Combine into** on the header menu. The top table stacks the rows; **Blend files** matches them up.
 
 **Epoch times:** seconds, milliseconds, microseconds and nanoseconds become `2026-01-31 14:05:09`, even mixed in one column. It's automatic when the header sounds like a time, or the values have 13 or more digits and the header doesn't sound like an id. Any other column: header menu, **Turn epoch times into dates**. The same menu puts the numbers back. Choose UTC or local time at the top right.
 
 **Remove duplicates:** pick which columns must match. It shows the count before removing anything.
+
+## Blend files
+
+Turns dumps from several systems into one row per host, IP address, serial number or any other field. It uses the rows and columns showing in the top table, and the result replaces the new CSV (Undo brings the old one back). The imported rows don't change, and neither do the files.
+
+1. **Make one row for each:** pick the data point to collapse to. The best guess is filled in. When it can't tell what links the files, it asks and waits.
+2. Check the field and the time picked for each file. A file can also be left out.
+3. Check the columns that several files have, then press **Blend**.
+
+It remembers the choice for each system's export (by a hash of its headers), so next time the window opens already set up.
+
+**How rows are matched**
+
+| In the files | What happens |
+|---|---|
+| `Hostname`, `host_name`, `ComputerName`, `DNSName`, `FQDN` | All read as the host name. IP, MAC, serial, status, owner, last seen and others have patterns too. Values decide when headers say nothing |
+| `WEB01`, `web01.corp.example`, `CORP\web01$` | One host. If `web01` exists in two domains, the full names stay apart and the short one isn't guessed |
+| `010.000.000.005`, `10.0.0.5:443`, `10.0.0.5/24` | One address. MAC addresses match however they're punctuated |
+| No host name, only an IP address (or serial, asset tag, MAC) | Placed by that, if it points to exactly one host in the other files |
+| `N/A`, `unknown`, `localhost`, `0.0.0.0` and the like | Treated as blank, so they never pull unrelated machines together |
+| A field that lists several addresses | Any of them can place a row. When collapsing to IP address, the first one counts |
+
+**When systems disagree**, the row with the newest time wins. You can keep all values, or always trust one file, instead. Status and time columns also get one column per system (`Status (scanner)`, `Status (inventory)`). Other differences turn the row orange and are on the Fixes tab. Times with no time zone count as UTC, and slash dates are read month first.
+
+**Checking the result:** the summary counts every imported row once: matched, only in one file, or nothing to match on. **Save differences** writes every value that lost, with the file it came from. The last two columns say how each row was matched and which files it was found in, and **Show unmatched rows** filters to the rest.
+
+One row per host means a file that lists many findings per host keeps only the newest of each column. Collapse to a different field, or keep all values, for those.
 
 ## Charts
 
@@ -61,17 +88,18 @@ Bar, column, stacked, line, donut and big number, from either table. Pick what t
 ## Limits and safety
 
 - No network use at all. No telemetry. Nothing inside a file is ever run.
-- 200 MB a file, 500,000 rows and 1,000 columns in total. A 200,000-row, 12-column file imports in about 5 seconds.
+- 200 MB a file, 500,000 rows and 1,000 columns in total. A 200,000-row, 12-column file imports in about 5 seconds. Four 100,000-row dumps blend in about 10 seconds.
 - Cells that start with `=`, `+`, `-` or `@` get a leading `'` in the saved CSV so a spreadsheet won't run them. Plain numbers such as -5 are left alone.
 - Saving over a file asks first and keeps the old one as `.bak`. A PDF asks first.
 - A report PDF says "Written by" under the title, and in its author property, with the username of the person who builds it, which is a work requirement. Dates are empty, and chart pictures carry no properties.
-- Settings are kept in `%APPDATA%\CsvWorkbench\settings.json`: options, last folder, window size.
+- Settings are kept in `%APPDATA%\CsvWorkbench\settings.json`: options, last folder, window size, and how each export was linked last time (column names only, no data).
 
 ## Tests
 
-`tests\Run-Tests.cmd`, or `python tests\test_engine.py` (27 checks) and `python tests\test_gui.py` (27 checks, drives the app off-screen).
+`tests\Run-Tests.cmd`, or `python tests\test_engine.py` (27 checks), `python tests\test_blend.py` (17 checks) and `python tests\test_gui.py` (35 checks, drives the app off-screen).
 
 ## Changelog
 
+- **0.3.0:** Blend files: one row per host, IP address or other field from several files.
 - **0.2.0:** report PDFs print "Written by" and the username under the title.
 - **0.1.0:** first version.
