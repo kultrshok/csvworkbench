@@ -34,13 +34,19 @@ import sys
 import tempfile
 from pathlib import Path
 
+import crash_log
+
+if __name__ == "__main__":
+	# before the other imports, so a missing package is logged too
+	crash_log.install("ReportPrep")
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from reportlab.platypus.doctemplate import LayoutError
 
 from pdfdoc import FULL_WIDTH, build, bullet, callout, code, currentUsername, h1, h2, h3, headerBlock, img, numbered, pageBreak, para, table, writtenBy
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 MAX_REPORT_BYTES = 20 * 1024 * 1024
 # narrowest column, in DXA, so short columns stay readable
@@ -200,6 +206,7 @@ class Reader:
 		try:
 			self.flow += img(path, IMAGE_MAX_WIDTH, toMarkup(caption) or None, IMAGE_MAX_HEIGHT)
 		except (OSError, ValueError) as error:
+			crash_log.record("A picture was skipped", error)
 			self.warn("  warning: picture couldn't be used, skipped: %s" % error)
 
 	def readQuote(self):
@@ -298,17 +305,24 @@ def main(argv=None):
 	for path in paths:
 		try:
 			print("ok", convertFile(path, args.output_folder, args.author, args.force))
-		except FileNotFoundError:
+		except FileNotFoundError as error:
+			crash_log.record("Not found: %s" % path, error)
 			print("not found: %s" % path)
 			failures += 1
 		except PermissionError as error:
+			crash_log.record("Can't write the PDF for %s" % path, error)
 			print("Can't write %s: close it (it's probably open in a PDF viewer) and run this again." % (error.filename2 or error.filename))
 			failures += 1
 		except (LayoutError, OSError, ValueError) as error:
+			crash_log.record("%s couldn't be built" % path, error)
 			print("%s: %s" % (path, str(error)[:400]))
+			failures += 1
+		except Exception as error:
+			crash_log.record("%s couldn't be built" % path, error)
+			print("%s: %s" % (path, crash_log.explain(error)))
 			failures += 1
 	sys.exit(1 if failures else 0)
 
 
 if __name__ == "__main__":
-	main()
+	sys.exit(crash_log.run("ReportPrep", main))

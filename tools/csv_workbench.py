@@ -19,6 +19,11 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import crash_log
+
+# before the other imports, so a missing package is logged too
+crash_log.install("CsvWorkbench")
+
 from PIL import Image, ImageTk
 
 import blend
@@ -32,6 +37,8 @@ CSV_EXT = {".csv", ".tsv", ".txt"}
 MAX_UNDO = 30
 MAX_SAVED_BLENDS = 200
 NONE = "(none)"
+# how full the session is when the bar starts to warn, and when it turns red
+NEARLY_FULL, FULL = 0.7, 0.9
 
 
 # ------------------------------------------------------------ settings
@@ -51,7 +58,10 @@ def loadSettings():
 	settings = dict(DEFAULT_SETTINGS, blends={})
 	try:
 		stored = json.loads(settingsPath().read_text(encoding="utf-8"))
-	except (OSError, ValueError):
+	except FileNotFoundError:
+		return settings
+	except (OSError, ValueError) as error:
+		crash_log.record("The settings couldn't be read, so the defaults are used", error)
 		return settings
 	if isinstance(stored, dict):
 		for key, default in DEFAULT_SETTINGS.items():
@@ -69,8 +79,8 @@ def saveSettings(settings):
 		path = settingsPath()
 		path.parent.mkdir(parents=True, exist_ok=True)
 		path.write_text(json.dumps(settings, indent="\t"), encoding="utf-8")
-	except OSError:
-		pass
+	except OSError as error:
+		crash_log.record("The settings couldn't be saved", error)
 
 
 def plural(count, word):
@@ -125,14 +135,20 @@ class App:
 		self.popup = None
 		self.ghost = None
 		self.searchJob = None
+		# files that didn't fit: {path: (name, rows, headers)}
+		self.leftOut = {}
+		crash_log.state["context"] = self.describe
+		crash_log.watch(root, self.showCrash)
 		root.title(APP)
 		root.geometry(self.settings["geometry"])
 		root.minsize(900, 560)
 		self.buildTopBar()
+		self.buildSizeBar()
 		self.status = tk.StringVar(value="Import some CSV files to start.")
 		bar = ttk.Frame(root, padding=(8, 3))
 		bar.pack(side="bottom", fill="x")
 		ttk.Label(bar, textvariable=self.status, anchor="w").pack(side="left", fill="x", expand=True)
+		ttk.Button(bar, text="Error log", command=self.openLog).pack(side="right")
 		self.progress = ttk.Progressbar(bar, mode="indeterminate", length=120)
 		self.tabs = ttk.Notebook(root)
 		self.tabs.pack(fill="both", expand=True, padx=6, pady=(0, 2))
@@ -187,6 +203,67 @@ class App:
 		zone.pack(side="right", padx=(4, 12))
 		zone.bind("<<ComboboxSelected>>", lambda e: self.setZone())
 		ttk.Label(bar, text="Show converted times in").pack(side="right")
+
+	def buildSizeBar(self):
+		bar = ttk.Frame(self.root, padding=(8, 0, 8, 6))
+		bar.pack(fill="x")
+		ttk.Label(bar, text="Space used").pack(side="left")
+		self.sizeCanvas = tk.Canvas(bar, width=260, height=14, highlightthickness=1, highlightbackground="#8a8a8a", background="#ffffff")
+		self.sizeCanvas.pack(side="left", padx=8)
+		self.sizeText = tk.StringVar()
+		ttk.Label(bar, textvariable=self.sizeText).pack(side="left")
+		self.splitButton = ttk.Button(bar, text="How to split...", command=self.showSplit)
+
+	def updateSize(self):
+		"""Redraw the fill bar, and say what to do when there's little room left."""
+		share, rows, cells = self.table.size()
+		color = "#2f7d4f" if share < NEARLY_FULL else "#d98200" if share < FULL else "#c0392b"
+		self.sizeCanvas.delete("all")
+		self.sizeCanvas.create_rectangle(0, 0, int(262 * min(share, 1)), 16, fill=color, width=0)
+		text = "%d%%: %s of %s rows, %.1f of %d million cells." % (round(share * 100), format(rows, ","), format(engine.MAX_ROWS, ","), cells / 1e6, engine.MAX_CELLS // 10**6)
+		if self.leftOut:
+			text += " %s didn't fit. Split the work into batches." % plural(len(self.leftOut), "file")
+		elif share >= FULL:
+			text += " Full. Blend and save these, then start the next batch."
+		elif share >= NEARLY_FULL:
+			text += " Nearly full. Split the work if there's much more to add."
+		self.sizeText.set(text)
+		if self.leftOut or share >= NEARLY_FULL:
+			self.splitButton.pack(side="left", padx=8)
+		else:
+			self.splitButton.pack_forget()
+
+	def showSplit(self):
+		"""Which files to blend together, and in what order."""
+		files = []
+		for fileId, info in self.table.files.items():
+			files.append((info["name"], info["rows"], [c.name for c in self.table.columns if fileId in c.files]))
+		batches, tooBig = blend.splitPlan(files + list(self.leftOut.values()))
+		box = Popup(self, "How to split")
+		lines = []
+		if self.leftOut:
+			names = [name for name, _, _ in self.leftOut.values()]
+			lines.append("No room for: %s%s. The files that did fit are loaded." % (", ".join(names[:6]), " and %d more" % (len(names) - 6) if len(names) > 6 else ""))
+		for name, parts in tooBig:
+			lines.append("%s is too big on its own. Export it in %d parts, such as by site or date." % (name, parts))
+		if len(batches) > 1:
+			lines.append("Work in %d batches. Each one mixes files that link to each other." % len(batches))
+			lines.append("1. Take out the files that aren't in the batch, import the ones that are, and press Blend files.")
+			lines.append("2. Press Save new CSV, then do the next batch.")
+			lines.append("3. Take everything out, import the saved CSVs, and blend those the same way. That's the full report.")
+		elif batches:
+			lines.append("These files fit together, so there's no need to split them yet. Before adding a lot more, blend them,")
+			lines.append("save the new CSV, take the files out, and import the saved CSV in their place. It's much smaller.")
+		for text in lines:
+			ttk.Label(box.body, text=text, wraplength=720, justify="left").pack(anchor="w", pady=1)
+		if len(batches) > 1:
+			frame, tree = self.makeTree(box.body, (("Batch", 80, "w"), ("File", 480, "w")), height=12)
+			for number, names in enumerate(batches, 1):
+				for name in sorted(names):
+					tree.insert("", "end", values=(number, name))
+			frame.pack(fill="both", expand=True, pady=(8, 0))
+		box.batches = batches
+		box.show()
 
 	def buildDataTab(self):
 		sides = ttk.PanedWindow(self.tabs, orient="horizontal")
@@ -267,7 +344,23 @@ class App:
 	def say(self, text):
 		self.status.set(text)
 
+	def describe(self):
+		"""What's loaded, for the error log. Counts only, no data."""
+		return "%d files, %d rows, %d columns, new CSV %d rows, %s" % (len(self.table.files), len(self.table.rows), len(self.table.columns), len(self.builder.rows), "busy: " + self.status.get() if self.busy else "idle")
+
+	def showCrash(self, text):
+		self.say("That didn't work. The details are in the error log.")
+		messagebox.showerror(APP, text, parent=self.root)
+
+	def openLog(self):
+		path = crash_log.state["path"]
+		if path is None:
+			self.say("There's no error log: its folder can't be written to.")
+			return
+		os.startfile(path.parent)
+
 	def fail(self, error):
+		crash_log.record("Shown to the user: %s" % error, sys.exc_info()[1])
 		messagebox.showerror(APP, str(error), parent=self.root)
 
 	def keepSettings(self):
@@ -315,6 +408,7 @@ class App:
 			if view.filters:
 				text += "   Filtered: " + "; ".join("%s %s" % (self.table.columns[c].name, f["label"]) for c, f in view.filters.items())[:120]
 			label.configure(text=text)
+		self.updateSize()
 		if self.tabs.index("current") == 1:
 			self.chartPanel.onShow()
 
@@ -398,14 +492,18 @@ class App:
 		threading.Thread(target=self.importWorker, args=(fresh, options), daemon=True).start()
 
 	def importWorker(self, paths, options):
-		for path in paths:
-			try:
-				self.queue.put(("parsed", engine.readCsv(path, **options)))
-			except engine.CsvError as error:
-				self.queue.put(("importError", str(error)))
-			except Exception as error:
-				self.queue.put(("importError", "%s couldn't be read (%s)." % (path.name, type(error).__name__)))
-		self.queue.put(("imported",))
+		try:
+			for path in paths:
+				try:
+					self.queue.put(("parsed", engine.readCsv(path, **options)))
+				except engine.CsvError as error:
+					crash_log.record("%s wasn't imported" % path.name, error)
+					self.queue.put(("importError", str(error)))
+				except Exception as error:
+					crash_log.record("%s couldn't be read" % path.name, error)
+					self.queue.put(("importError", "%s couldn't be read. %s" % (path.name, crash_log.explain(error))))
+		finally:
+			self.queue.put(("imported",))
 
 	def setBusy(self, text):
 		self.busy = True
@@ -419,36 +517,59 @@ class App:
 		self.progress.pack_forget()
 
 	def pump(self):
+		"""Handle what the jobs have posted. One bad message must not stop the ones after it."""
 		try:
 			while True:
-				message = self.queue.get_nowait()
-				if message[0] == "parsed":
-					self.takeParsed(message[1])
-				elif message[0] == "importError":
-					self.importTally["errors"].append(message[1])
-				elif message[0] == "imported":
-					self.finishImport()
-				elif message[0] == "linked":
-					self.endBusy()
-					self.showBlend(message[1])
-				elif message[0] == "blended":
-					self.finishBlend(*message[1:])
-				elif message[0] == "failed":
-					self.endBusy()
-					self.say("That didn't work.")
-					self.fail(message[1])
-				elif message[0] == "pdf":
-					self.finishPdf(*message[1:])
-		except queue.Empty:
-			pass
-		self.root.after(80, self.pump)
+				try:
+					message = self.queue.get_nowait()
+				except queue.Empty:
+					break
+				try:
+					self.handle(message)
+				except Exception as error:
+					crash_log.record("Finishing a job failed (%s)" % message[0], error)
+					if message[0] == "parsed":
+						# the rest of the import is still coming
+						self.importTally["errors"].append("%s couldn't be added. %s" % (message[1].name, crash_log.explain(error)))
+					else:
+						self.endBusy()
+						self.showCrash(crash_log.explain(error))
+		finally:
+			self.root.after(80, self.pump)
+
+	def handle(self, message):
+		if message[0] == "parsed":
+			self.takeParsed(message[1])
+		elif message[0] == "importError":
+			self.importTally["errors"].append(message[1])
+		elif message[0] == "imported":
+			self.finishImport()
+		elif message[0] == "linked":
+			self.endBusy()
+			self.showBlend(message[1])
+		elif message[0] == "blended":
+			self.finishBlend(*message[1:])
+		elif message[0] == "failed":
+			self.endBusy()
+			self.say("That didn't work.")
+			self.fail(message[1])
+		elif message[0] == "pdf":
+			self.finishPdf(*message[1:])
 
 	def takeParsed(self, parsed):
 		try:
 			fileId, added = self.table.addFile(parsed, self.settings["epoch"])
+		except engine.TooBig as error:
+			crash_log.record("Left out: %s" % error)
+			self.leftOut[parsed.path.resolve()] = (parsed.name, len(parsed.rows), list(parsed.headers))
+			self.updateSize()
+			return
 		except engine.CsvError as error:
+			crash_log.record("%s wasn't added" % parsed.name, error)
 			self.importTally["errors"].append(str(error))
 			return
+		self.leftOut.pop(parsed.path.resolve(), None)
+		self.updateSize()
 		self.source.order += added
 		self.source.rows = self.table.rows
 		self.fileTree.insert("", "end", iid=str(fileId), values=(parsed.name, format(len(parsed.rows), ",")))
@@ -472,6 +593,8 @@ class App:
 		if len(self.table.files) > 1:
 			text += " Blend files... collapses them to one row per host, IP or other field."
 		self.say(text)
+		if self.leftOut:
+			self.showSplit()
 		if tally["errors"]:
 			self.fail("\n".join(tally["errors"][:12]))
 
@@ -743,7 +866,8 @@ class App:
 			except engine.CsvError as error:
 				self.queue.put(("failed", str(error)))
 			except Exception as error:
-				self.queue.put(("failed", "Something went wrong (%s)." % type(error).__name__))
+				crash_log.record("A job failed", error)
+				self.queue.put(("failed", crash_log.explain(error)))
 
 		threading.Thread(target=work, daemon=True).start()
 
@@ -1358,7 +1482,8 @@ class App:
 		try:
 			result = subprocess.run(command, cwd=str(mdPath.parent), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, creationflags=flags)
 			self.queue.put(("pdf", result.returncode == 0, pdf, (result.stdout + result.stderr).strip()))
-		except (OSError, subprocess.TimeoutExpired) as error:
+		except Exception as error:
+			crash_log.record("The report builder couldn't be run", error)
 			self.queue.put(("pdf", False, pdf, str(error)))
 
 	def finishPdf(self, worked, pdf, output):
@@ -1486,6 +1611,12 @@ class ChartPanel(ttk.Frame):
 			self.message.set(str(error))
 			self.fit()
 			return
+		except Exception as error:
+			crash_log.record("The chart couldn't be drawn", error)
+			self.image = self.data = None
+			self.message.set("The chart couldn't be drawn (%s). The details are in the error log." % type(error).__name__)
+			self.fit()
+			return
 		self.data, self.spec = data, spec
 		self.message.set(". ".join(data["notes"]) or ("Time step: %s" % data["bucket"] if data["bucket"] else "%s used" % plural(len(view.shown), "row")))
 		self.fit()
@@ -1549,8 +1680,8 @@ def main():
 		import ctypes
 		try:
 			ctypes.windll.shcore.SetProcessDpiAwareness(1)
-		except (AttributeError, OSError):
-			pass
+		except (AttributeError, OSError) as error:
+			crash_log.record("The window may look blurry", error)
 	root = tk.Tk()
 	root.tk.call("tk", "scaling", root.winfo_fpixels("1i") / 72.0)
 	style = ttk.Style(root)

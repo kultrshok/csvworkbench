@@ -127,6 +127,22 @@ class Values(Case):
 		self.assertEqual({r["Hostname"]: r["Status"] for r in self.run_("Host name")}, {"web1": "", "web2": "Down", "web3": "Up", "": "Up"})
 
 
+class Splitting(unittest.TestCase):
+	def test_batches_fit_and_can_link(self):
+		dns, apps = ["Host", "IP"], ["App", "IP", "Version"]
+		files = [("dns%d" % i, 100_000, dns) for i in range(4)] + [("apps%d" % i, 100_000, apps) for i in range(6)]
+		batches, tooBig = blend.splitPlan(files)
+		self.assertEqual((sorted(n for b in batches for n in b), tooBig), (sorted(f[0] for f in files), []))
+		for batch in batches:
+			self.assertLessEqual(len(batch) * 100_000, 500_000 * blend.BATCH_SHARE)
+			self.assertTrue(any(n.startswith("dns") for n in batch), batch)
+
+	def test_small_and_oversized_files(self):
+		self.assertEqual(blend.splitPlan([("a", 10, ["Host"]), ("b", 10, ["Host"])]), ([["a", "b"]], []))
+		self.assertEqual(blend.splitPlan([("a", 10, ["Host"]), ("huge", 900_000, ["Host"])]), ([["a"]], [("huge", 3)]))
+		self.assertEqual(blend.splitPlan([]), ([], []))
+
+
 class Collapsing(Case):
 	def system(self, rows, header):
 		return header + "\n" + "\n".join(rows) + "\n"

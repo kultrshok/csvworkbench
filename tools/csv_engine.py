@@ -14,7 +14,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 MAX_FILE_BYTES = 200 * 1024 * 1024
 MAX_ROWS = 500_000
@@ -39,6 +39,11 @@ MOJIBAKE_RE = re.compile("Ã[\u0080-¿Œ-™]|â€|Â[ -¿]")
 WRAPPERS = {"'": "'", "`": "`", '"': '"', "‘": "’", "“": "”", "´": "´"}
 WRAPPER_STARTS = tuple(WRAPPERS)
 NUMBER_RE = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?(?:[eE][+-]?\d{1,3})?$")
+def sizeShare(rows, columns):
+	"""1.0 is full. Rows, cells and columns each have a limit, and the tightest one counts."""
+	return max(rows / MAX_ROWS, rows * columns / MAX_CELLS, columns / MAX_COLUMNS)
+
+
 # 1.23457E+11: what a spreadsheet leaves of a long number
 ROUNDED_RE = re.compile(r"\d(?:\.\d+)?E\+(?:1[1-9]|[2-9]\d)")
 IP_RE = re.compile(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$")
@@ -360,7 +365,7 @@ def readCsv(path, unwrap=True, repair=True, hasHeader=True):
 	try:
 		size = parsed.path.stat().st_size
 		if size > MAX_FILE_BYTES:
-			raise CsvError("%s is %d MB. The limit is %d MB." % (parsed.name, size >> 20, MAX_FILE_BYTES >> 20))
+			raise CsvError("%s is %d MB. The limit is %d MB a file. Export it in %d parts, such as by site or date." % (parsed.name, size >> 20, MAX_FILE_BYTES >> 20, size // MAX_FILE_BYTES + 1))
 		data = parsed.path.read_bytes()
 	except OSError as error:
 		raise CsvError("Couldn't read %s: %s" % (parsed.name, error.strerror or error))
@@ -375,7 +380,7 @@ def readCsv(path, unwrap=True, repair=True, hasHeader=True):
 	if not any(l.strip() for l in lines):
 		raise CsvError("%s is empty." % parsed.name)
 	if len(lines) > MAX_ROWS * 2:
-		raise CsvError("%s has more than %s lines." % (parsed.name, format(MAX_ROWS * 2, ",")))
+		raise CsvError("%s has %s lines. Export it in %d parts, such as by site or date." % (parsed.name, format(len(lines), ","), len(lines) // MAX_ROWS + 1))
 	sample = lines[:2000]
 	parsed.delimiter = delimiter = findDelimiter(sample)
 	expected, share = modalWidth(sample, delimiter)
@@ -501,6 +506,10 @@ class Row:
 		self.files = None
 
 
+class TooBig(CsvError):
+	"""The file is fine, but there's no room left for it in this session."""
+
+
 class Table:
 	"""Every imported row under one set of columns. Column 0 is always the source file name."""
 
@@ -525,6 +534,15 @@ class Table:
 				return i
 		return None
 
+	def size(self, moreRows=0, names=()):
+		"""(share of the tightest limit, rows, cells), now or with another file's rows and headers added."""
+		columns = sum(1 for c in self.columns if c.builtIn or c.files)
+		for name in names:
+			at = self.findColumn(name)
+			columns += at is None or not self.columns[at].files
+		rows = len(self.rows) + moreRows
+		return sizeShare(rows, columns), rows, rows * columns
+
 	def padRows(self):
 		width = len(self.columns)
 		for row in self.allRows():
@@ -546,11 +564,9 @@ class Table:
 		"""Merge a parsed file in. Returns (file id, indexes of the columns that are new)."""
 		newNames = [n for n in parsed.headers if self.findColumn(n) is None]
 		total = len(self.columns) + len(newNames)
-		rowCount = len(self.rows) + len(parsed.rows)
-		if rowCount > MAX_ROWS:
-			raise CsvError("Adding %s would pass the limit of %s rows." % (parsed.name, format(MAX_ROWS, ",")))
-		if total > MAX_COLUMNS or rowCount * total > MAX_CELLS:
-			raise CsvError("Adding %s would make the merged table too big (%s rows by %d columns)." % (parsed.name, format(rowCount, ","), total))
+		share, rowCount, cells = self.size(len(parsed.rows), parsed.headers)
+		if share > 1 or total > MAX_COLUMNS:
+			raise TooBig("%s doesn't fit: that would make %s rows and %s cells." % (parsed.name, format(rowCount, ","), format(cells, ",")))
 		fileId = self.nextId
 		self.nextId += 1
 		target, added = [], []
@@ -909,7 +925,7 @@ def writeSafely(path, data):
 		if path.exists():
 			shutil.copy2(path, str(path) + ".bak")
 		os.replace(temp, path)
-	except OSError:
+	except Exception:
 		if os.path.exists(temp):
 			os.unlink(temp)
 		raise

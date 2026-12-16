@@ -13,6 +13,8 @@ The handbook for a session changing this code without the conversation it was bu
 - Tabs, camelCase, comments on their own line, `.cmd` files CRLF, `Setup-Python.ps1` UTF-8 with BOM and CRLF. Keep lines marked `hand-edited, keep`. Change only the lines needed.
 - Versions are x.y.z, each place 0 to 9. Bump `VERSION`, `VERSION` in `csv_engine.py` and the README header together.
 
+- **Every error is trapped and logged** (`crash_log.py`): `record()` in each except block that isn't plain control flow, `explain()` for what the person sees. Never `except: pass` on a real failure.
+
 ## 2. Design intent
 
 - Two stacked tables: imported data on top, the new CSV below. Drag and drop or buttons.
@@ -29,6 +31,7 @@ The handbook for a session changing this code without the conversation it was bu
 | `tools/chart_draw.py` | `drawChart(spec, data, size)` -> Pillow picture; `pngBytes()` |
 | `tools/grid.py` | `Grid`: canvas table that draws only visible cells; selection, dragging, resizing, in-place edit |
 | `tools/csv_workbench.py` | `App` (window, jobs, undo, menus), `ChartPanel`, `Popup` |
+| `tools/crash_log.py` | `install(app)`, `record(where, error)`, `explain(error)`, `watch(root, show)`, `run(app, main)`. **Identical copy from Report Prep** |
 | `tools/md_to_pdf.py`, `tools/pdfdoc.py` | Report builder. **Identical copies from Report Prep**: change them there and copy them here |
 | `tools/Setup-Python.ps1` | Python and package setup; copy of the shared one |
 
@@ -40,8 +43,9 @@ The handbook for a session changing this code without the conversation it was bu
 - **Epoch:** digits decide the unit (10, 13, 16, 19) per value, within 2001 to five years ahead. `looksLikeEpoch()` decides what converts by itself. The original stays in `row.raw[column]`; `renderEpoch()` redraws a column when the zone changes.
 - **Blending:** `headerKind()` names a header by pattern; `readValues()` uses `VALUE_KINDS` for a header no pattern knows, unless `OTHERS_RE` says it belongs to another machine. Short device ids never place rows. `Linker` scores column pairs on shared values plus a header bonus and ranks `options`; `isSure()` decides whether to ask. `resolve()` gives every row a record key: the chosen field, else another id in the same `FAMILIES` group that points at one record only, repeated until nothing more can be placed, so links chain across files. `blendRows()` sorts each record newest first and takes the first value per column. Accuracy comes before matching more: an ambiguous id places nothing, and `DETAIL_KINDS` (application, CVE...) never link. `details` splits a record into one row per application; rows that name none count towards each, but only id columns are copied across, never facts such as Installed.
 - **Made columns:** `Table.makeColumn()` adds columns that belong to no file (`made`), such as `Status (scanner)`. `Table.others` lets column changes reach blended rows, which aren't in `table.rows`. Every row must be as wide as `table.columns`: call `padRows()` after adding one.
+- **Size:** `Table.size()` gives the share of the tightest limit and `addFile()` raises `TooBig` before changing anything. `App.leftOut` holds what didn't fit, `updateSize()` draws the bar, and `blend.splitPlan()` makes the batches.
 - **Undo:** `remember(label, extra)` saves both views and the row list; `extra` undoes changed cells. Importing or taking out a file clears it.
-- **Jobs:** importing and PDF building run on a thread that posts to `App.queue`; `pump()` handles them on the Tk thread. Threads never touch widgets.
+- **Jobs:** importing and PDF building run on a thread that posts to `App.queue`; `pump()` handles them on the Tk thread. Threads never touch widgets. `handle()` takes one message; `pump()` catches and logs whatever it raises, frees the app and always reschedules itself.
 - **Report escaping (`mdText`):** the builder decodes HTML entities and reads `\\*`; other backslash escapes print as they are, so use entities.
 - **Chart colours:** fixed order, checked for colour-blind separation between neighbours. Don't reorder or cycle them; Other is grey.
 
@@ -63,6 +67,7 @@ The handbook for a session changing this code without the conversation it was bu
 
 ## 8. Changelog
 
+- **0.6.0:** size bar, split advice, error log.
 - **0.5.0:** IT field patterns for headers and values, rounded ids ignored, shared addresses spotted by `ONE_MACHINE_KINDS`.
 - **0.4.0:** chained links, unique values kept, host and application rows.
 - **0.3.0:** Blend files.

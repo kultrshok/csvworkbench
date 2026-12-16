@@ -97,6 +97,25 @@ class Reading(unittest.TestCase):
 		self.assertEqual(values(read("k.csv", "a\tb\nx\ty\n", "utf-16")), [["x", "y"]])
 		self.assertEqual(values(read("l.csv", "a,b\nx\u200by\u00a0z,caf\u00c3\u00a9\n")), [["xy z", "caf\u00e9"]])
 
+	def test_a_file_that_does_not_fit_changes_nothing(self):
+		table = engine.Table()
+		table.addFile(read("a.csv", "Host,IP\nweb1,10.0.0.1\nweb2,10.0.0.2\n"))
+		self.assertEqual(table.size()[1:], (2, 6))
+		big, held = read("b.csv", "Host,OS\nweb3,Linux\n"), engine.MAX_ROWS
+		self.assertEqual(table.size(1, big.headers)[1:], (3, 12))
+		engine.MAX_ROWS = 2
+		try:
+			self.assertEqual(table.size()[0], 1)
+			with self.assertRaises(engine.TooBig):
+				table.addFile(big)
+		finally:
+			engine.MAX_ROWS = held
+		self.assertEqual((len(table.rows), len(table.columns), len(table.files)), (2, 3, 1))
+		# a file taken out gives its room back, columns too
+		second = table.addFile(big)[0]
+		table.removeFile(second)
+		self.assertEqual(table.size()[1:], (2, 6))
+
 	def test_rounded_long_numbers_are_flagged(self):
 		parsed = read("r.csv", "Serial,Size\n1.23457E+11,1.5E+3\n4.0E+14,2\n")
 		self.assertEqual([(i.level, i.text[:33]) for i in parsed.issues], [("check", "Serial: a spreadsheet rounded 2 long numbers"[:33])])

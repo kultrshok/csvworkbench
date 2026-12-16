@@ -243,7 +243,54 @@ def main():
 	waitJob(app)
 	check("blend by host and application", len(app.builder.rows) == 37 and app.builder.order[1] == columnOf(app, "Application"))
 	app.popup.destroy()
-	app.fileTree.selection_set("3", "4", "5")
+	# the fill bar, and a file there's no room for
+	check("the bar shows what's loaded", "rows" in app.sizeText.get() and not app.splitButton.winfo_manager())
+	held, loaded = bench.engine.MAX_ROWS, len(app.table.rows)
+	bench.engine.MAX_ROWS = loaded + 5
+	(folder / "late.csv").write_text("Hostname,OS\n" + "".join("web%02d,Linux\n" % i for i in range(9)), encoding="utf-8")
+	app.startImport([str(folder / "late.csv")])
+	waitJob(app)
+	check("a file that doesn't fit is left out whole", len(app.table.rows) == loaded and "1 file didn't fit" in app.sizeText.get())
+	check("the split window opens with batches", app.popup.winfo_exists() and len(app.popup.batches) > 1 and app.splitButton.winfo_manager() == "pack")
+	app.popup.destroy()
+	bench.engine.MAX_ROWS = held
+	app.startImport([str(folder / "late.csv")])
+	waitJob(app)
+	check("it goes in once there's room", len(app.table.rows) == loaded + 9 and not app.leftOut)
+
+	# errors nobody expected: each is logged, and the app carries on
+	log = bench.crash_log.state["path"]
+	shown = []
+	app.showCrash = shown.append
+	bench.crash_log.watch(app.root, app.showCrash)
+	messagebox.showerror = lambda *a, **k: shown.append(a[1])
+
+	def boom(name):
+		raise RuntimeError("made-up fault in " + name)
+
+	app.setBusy("Testing...")
+	app.runJob(lambda: boom("a job"))
+	waitJob(app)
+	check("a failed job frees the app", not app.busy and "errors.log" in shown[-1])
+	app.setBusy("Testing...")
+	app.queue.put(("blended", None, "x", None))
+	waitJob(app)
+	check("a failed finish frees the app", not app.busy and len(shown) == 2)
+	for _ in range(3):
+		app.root.after(0, spoil := lambda: boom("a button"))
+	settle(app)
+	check("a fault that repeats is shown once", len(shown) == 3)
+	thread = bench.threading.Thread(target=boom, args=("a thread",))
+	thread.start()
+	thread.join()
+	text = log.read_text(encoding="utf-8")
+	check("every fault is in the log with where it happened", all("made-up fault in " + n in text for n in ("a job", "a button", "a thread")) and "in boom" in text and "loaded: " in text)
+	check("hard crashes are logged too", bench.crash_log.faulthandler.is_enabled() and log.with_name("hard_crash.log").exists())
+	app.say("")
+	app.startImport([str(folder / "apps.csv"), str(folder / "nothing.csv")])
+	settle(app)
+	check("the app still answers", "Nothing new" in app.status.get())
+	app.fileTree.selection_set("3", "4", "5", "6")
 	app.removeFile()
 	check("taking out a blended file empties the new CSV", not app.builder.rows and not app.builder.order)
 

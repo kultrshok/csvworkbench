@@ -1,6 +1,6 @@
 # CSV Workbench
 
-Version 0.5.0 · runs offline on Windows · Python 3.12 or 3.13
+Version 0.6.0 · runs offline on Windows · Python 3.12 or 3.13
 
 Import a pile of CSV files, let it repair them and blend them into one list, pick the columns and rows you want, and save a new CSV, a chart or a report.
 
@@ -83,6 +83,17 @@ It remembers the choice for each system's export (by a hash of its headers), so 
 
 **Checking the result:** the summary counts every imported row once: matched, only in one file, or not placed. **Save differences** writes every value that lost, with the file it came from. The last two columns say how each row was matched and which files it was found in, and **Show unmatched rows** filters to the rest.
 
+## When there's too much data
+
+The **Space used** bar at the top fills up as files come in: green, orange from 70%, red from 90%. It follows the tightest limit: 500,000 rows, 10 million cells (rows times columns) or 1,000 columns.
+
+Each file is checked before it's merged. One that doesn't fit is left out whole, and what's loaded stays as it was. **How to split** then lists batches that fit, each with files that link to each other:
+
+1. Import one batch, press **Blend files**, and save the new CSV. Do the same for each batch.
+2. Take everything out, import the saved CSVs, and blend those the same way.
+
+In a test with 20 exports, blending in two batches gave the same facts as blending all at once for 99.98% of them. The rest were machines sharing one address, which is easier to spot with every file loaded.
+
 ## Charts
 
 Bar, column, stacked, line, donut and big number, from either table. Pick what to group by and what to show: a count, sum, average, smallest or largest. Dates group by hour, day, week, month, quarter or year. Small groups past **Show top** fold into Other. **Save picture** writes a PNG; **Add to report** puts the chart in the report. A chart in the report is a snapshot: change the data and you add it again.
@@ -100,12 +111,17 @@ Bar, column, stacked, line, donut and big number, from either table. Pick what t
 - A report PDF says "Written by" under the title, and in its author property, with the username of the person who builds it, which is a work requirement. Dates are empty, and chart pictures carry no properties.
 - Settings are kept in `%APPDATA%\CsvWorkbench\settings.json`: options, last folder, window size, and how each export was linked last time (column names only, no data).
 
+## Error log
+
+Every error is caught and written to `%APPDATA%\CsvWorkbench\logs\errors.log` on this computer, with the time, where in the code it happened and how much was loaded. `hard_crash.log` beside it is for crashes inside Python itself; a line there while the app kept running is harmless. Nothing is sent anywhere. The log can hold file names and, inside an error message, a value from a file, so look before sharing it. At 2 MB a log becomes `.old.log`. The **Error log** button at the bottom right opens the folder.
+
 ## Tests
 
-`tests\Run-Tests.cmd`, or `python tests\test_engine.py` (28 checks), `python tests\test_blend.py` (29 checks) and `python tests\test_gui.py` (38 checks, drives the app off-screen).
+`tests\Run-Tests.cmd`, or `python tests\test_engine.py` (29 checks), `python tests\test_blend.py` (31 checks) and `python tests\test_gui.py` (48 checks, drives the app off-screen).
 
 ## Changelog
 
+- **0.6.0:** Space used bar, advice on splitting work that's too big, and an error log. A job that fails no longer leaves the app stuck.
 - **0.5.0:** patterns for common IT fields in headers and values, rounded long numbers flagged, shared addresses spotted by network card or serial, faster blending.
 - **0.4.0:** blending chains links across partial exports, keeps every unique value, and can make one row per host and application.
 - **0.3.0:** Blend files: one row per host, IP address or other field from several files.

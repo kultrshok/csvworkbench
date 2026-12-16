@@ -11,11 +11,14 @@ import unicodedata
 from collections import Counter
 from datetime import datetime, timezone
 
-from csv_engine import DATE_FORMATS, IP_RE, MAX_CELL_CHARS, TIME_HINT_RE, CsvError, Issue, Row, dedupeRows, epochParts, parseDate, safeCell, typeOf, writeSafely
+from csv_engine import CsvError, DATE_FORMATS, dedupeRows, epochParts, headerKey, IP_RE, Issue, MAX_CELL_CHARS, parseDate, Row, safeCell, sizeShare, TIME_HINT_RE, typeOf, writeSafely
 
 MAX_BLEND_ISSUES = 2000
+# leaves room in each batch for a file that grew since
+BATCH_SHARE = 0.75
 # the imported rows plus the blended ones
 MAX_BLEND_CELLS = 30_000_000
+TOO_BIG = "That's too much data to blend at once. Nothing was changed. Filter some rows out, or blend half the files, save the result, and blend the saved files together."
 
 # ------------------------------------------------------------ header patterns
 SHORT_WORDS = {
@@ -664,6 +667,9 @@ def blendRows(linker, links, times, matchedBy, keep="newest", shared=(), useHelp
 				loose += 1
 				key = loose
 			records.setdefault(key, []).append((f != keep, -clock.read(row, times.get(f)), rank, row, kind))
+	# at least one row per record, so this is known before the long part starts
+	if (len(table.rows) + len(records)) * width > MAX_BLEND_CELLS:
+		raise CsvError(TOO_BIG)
 	if sum(len(found) for found in records.values()) != rowsIn:
 		raise CsvError("The blend lost track of some rows, so nothing was changed.")
 
@@ -778,7 +784,7 @@ def blendRows(linker, links, times, matchedBy, keep="newest", shared=(), useHelp
 					issue.row = row
 					out.issues.append(issue)
 		if (len(table.rows) + len(out.rows)) * width > MAX_BLEND_CELLS:
-			raise CsvError("That's too much data to blend at once. Filter some rows out, or leave out files you don't need.")
+			raise CsvError(TOO_BIG)
 
 	out.order = [keyColumn] + ([detailColumn] if details else [])
 	for target in dict.fromkeys(t for f in files for t, _ in plan[f]):
@@ -792,6 +798,31 @@ def blendRows(linker, links, times, matchedBy, keep="newest", shared=(), useHelp
 	out.files = [tally[f] for f in files]
 	out.stats = dict(stats, rowsIn=rowsIn, rowsOut=len(out.rows), records=len(records), duplicates=before - len(out.rows))
 	return out
+
+
+def splitPlan(files):
+	"""([batch of file names, ...], [(name, parts) of files too big on their own]) for files given as (name, rows, headers).
+
+	Batches are filled evenly, starting with the files that tie host names to other ids, so each batch can link."""
+	def share(group):
+		return sizeShare(sum(f[1] for f in group), 1 + len({headerKey(h) for f in group for h in f[2]}))
+
+	def order(f):
+		ids = {headerKind(h)[0] for h in f[2]}.intersection(FAMILIES[0])
+		return "host name" not in ids, len(ids) < 2, -f[1]
+
+	tooBig = [(f[0], int(share([f]) / BATCH_SHARE) + 1) for f in files if share([f]) > 1]
+	files = sorted((f for f in files if share([f]) <= 1), key=order)
+	for count in range(1, len(files) + 1):
+		batches = [[] for _ in range(count)]
+		for f in files:
+			batch = min(batches, key=lambda b: share(b + [f]))
+			if batch and share(batch + [f]) > BATCH_SHARE:
+				break
+			batch.append(f)
+		else:
+			return [[f[0] for f in b] for b in batches], tooBig
+	return [[f[0]] for f in files], tooBig
 
 
 def saveDifferences(path, differences):
