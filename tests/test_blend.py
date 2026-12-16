@@ -33,9 +33,10 @@ class Case(unittest.TestCase):
 	def linkNames(self, links):
 		return [self.name(c) for c in links.values()]
 
-	def run_(self, goal=None, keep="newest", helpers=True, modes=None):
+	def run_(self, goal=None, keep="newest", helpers=True, modes=None, detail=None):
 		links = next(o[1] for o in self.linker.options if goal in (None, o[0]))
-		shared = self.linker.shared(links)
+		details = self.linker.detailColumns(links, detail)
+		shared = self.linker.shared(links, details.values())
 		for entry in shared:
 			entry["mode"] = (modes or {}).get(self.name(entry["target"]), entry["mode"])
 			if entry["mode"] == "each":
@@ -43,7 +44,7 @@ class Case(unittest.TestCase):
 		shared = [s for s in shared if s["mode"] != "apart"]
 		matchedBy = self.table.makeColumn("Matched by")
 		self.table.padRows()
-		self.result = blend.blendRows(self.linker, links, self.linker.times, matchedBy, keep, shared, helpers)
+		self.result = blend.blendRows(self.linker, links, self.linker.times, matchedBy, keep, shared, helpers, details)
 		names = [self.name(c) for c in self.result.order]
 		return [dict(zip(names, (r.values[c] for c in self.result.order))) for r in self.result.rows]
 
@@ -56,6 +57,7 @@ class Headers(Case):
 			"mac address": ("MAC", "mac_address", "MACAddress", "Physical Address"),
 			"serial number": ("Serial", "Serial No.", "SerialNumber", "S/N", "Device Serial Number", "Service Tag"),
 			"status": ("Status", "Device Status", "current_status"),
+			"application": ("Application", "App", "app_name", "Software", "Installed Software", "ProductName"),
 			"last seen": ("Last Seen", "last_seen_ms", "LastContact", "Last Check-in"),
 			"time stamp": ("timestamp", "Time Stamp", "epoch", "epoch_ms", "EpochTime"),
 		}.items():
@@ -151,7 +153,71 @@ class Collapsing(Case):
 			b="Host,Owner\nweb1,ops\nweb2,dba\n")
 		rows = self.run_("Host name")
 		self.assertEqual([(r["Host"], r["Status"], r["Owner"]) for r in rows], [("web1", "Down", "ops"), ("web2", "Up", "dba")])
+		# the older status is listed, not lost, and isn't a warning
+		self.assertEqual(self.result.differences, [("web1", "Status", "Down", "a.csv", "Up", "a.csv")])
+		self.assertEqual({r.flag for r in self.result.rows}, {""})
+
+	SLOP = {
+		"installs": "Hostname,Application,Installed,Last Seen\nWEB1,Chrome,Yes,%d\nWEB1,Zoom,No,%d\nweb2,Chrome,Yes,%d\n" % (T, T, T),
+		"network": "App Name,IP\nchrome,10.0.0.1\nSlack,10.0.0.1\nSlack,10.0.0.2\nSlack,10.0.0.9\nZoom,10.0.0.50\n",
+		"dns": "IP Address,Host,Site\n10.0.0.1,web1.corp.example,North\n10.0.0.2,web2.corp.example,South\n10.0.0.3,web3.corp.example,South\n10.0.0.50,proxy1,DMZ\n10.0.0.50,proxy2,DMZ\n",
+	}
+
+	def test_three_partial_exports_make_one_report(self):
+		"""Host and application, application and address, address and host: no file has all three."""
+		self.load(**self.SLOP)
+		self.assertTrue(self.linker.isSure())
+		label, links, _ = self.linker.options[0]
+		self.assertEqual((label, self.linkNames(links)), ("Host name", ["Hostname", None, "Host"]))
+		self.assertEqual(self.linker.guessDetail(links, self.linker.resolve(links)[0]), "Application")
+		rows = self.run_(detail="Application")
+		got = {(r["Hostname"], r["Application"].lower(), r["Installed"], r["IP"], r["Site"]) for r in rows}
+		self.assertEqual(got, {
+			("web1.corp.example", "chrome", "Yes", "10.0.0.1", "North"),
+			("web1.corp.example", "zoom", "No", "10.0.0.1", "North"),
+			("web1.corp.example", "slack", "", "10.0.0.1", "North"),
+			("web2.corp.example", "chrome", "Yes", "10.0.0.2", "South"),
+			("web2.corp.example", "slack", "", "10.0.0.2", "South"),
+			("web3.corp.example", "", "", "10.0.0.3", "South"),
+			("proxy1", "", "", "10.0.0.50", "DMZ"), ("proxy2", "", "", "10.0.0.50", "DMZ"),
+			("", "slack", "", "10.0.0.9", ""), ("", "zoom", "", "10.0.0.50", ""),
+		})
+		shared = next(r for r in rows if r["IP"] == "10.0.0.50" and not r["Hostname"])
+		self.assertEqual(shared["Matched by"], "Unclear: several records share its id")
+		self.assertEqual(self.result.stats["shared"], 1)
+		self.assertEqual([sum(f[2:]) for f in self.result.files], [3, 5, 5])
+
+	def test_one_row_per_host_lists_every_application(self):
+		self.load(**self.SLOP)
+		rows = {r["Hostname"]: r for r in self.run_()}
+		self.assertEqual(sorted(rows["web1.corp.example"]["Application"].lower().split("; ")), ["chrome", "slack", "zoom"])
+		self.assertEqual(sorted(rows["web2.corp.example"]["Application"].split("; ")), ["Chrome", "Slack"])
 		self.assertEqual(self.result.differences, [])
+
+	def test_links_chain_through_other_ids(self):
+		many = range(1, 9)
+		self.load(
+			a="App,IP\n" + "".join("Tool%d,10.0.0.%d\n" % (i, i) for i in many),
+			b="IP Address,MAC\n" + "".join("10.0.0.%d,00:00:5E:00:53:%02X\n" % (i, i) for i in many),
+			c="mac_address,Serial\n" + "".join("00-00-5e-00-53-%02x,SN%d\n" % (i, i) for i in many),
+			d="Serial Number,Computer Name\n" + "".join("SN%d,pc%d\n" % (i, i) for i in many))
+		rows = self.run_("Host name")
+		self.assertEqual([(r["App"], r["Computer Name"]) for r in rows], [("Tool%d" % i, "pc%d" % i) for i in many])
+		# and with no host names anywhere, the ids still hold the rows together
+		self.load(a="App,IP\n" + "".join("Tool%d,10.0.0.%d\n" % (i, i) for i in many), b="IP,MAC\n" + "".join("10.0.0.%d,00:00:5E:00:53:%02X\n" % (i, i) for i in many))
+		self.assertEqual(len(self.run_()), 8)
+
+	def test_an_application_never_joins_machines(self):
+		self.load(a="Application,Vendor\nChrome,Google\nZoom,Zoom\nSlack,Slack\n", b="App,IP\nChrome,10.0.0.1\nZoom,10.0.0.2\nSlack,10.0.0.3\n")
+		self.assertFalse(self.linker.isSure())
+
+	def test_every_address_is_kept_and_newest_wins_a_conflict(self):
+		self.load(
+			a="Host,IP,OS,Updated\nweb1,10.0.0.1,Windows 10,%d\nweb2,10.0.0.2,Ubuntu,%d\n" % (T, T),
+			b="Host,IP,OS,Updated\nweb1,10.0.0.7,Windows 11,%d\nweb2,10.0.0.2,Ubuntu,%d\n" % (T + 9, T + 9))
+		rows = self.run_("Host name")
+		self.assertEqual([(r["IP"], r["OS"]) for r in rows], [("10.0.0.7; 10.0.0.1", "Windows 11"), ("10.0.0.2", "Ubuntu")])
+		self.assertEqual(self.result.differences, [("web1", "OS", "Windows 11", "b.csv", "Windows 10", "a.csv")])
 
 	def test_losing_values_are_listed(self):
 		files = {"a": "Host,Owner,Last Seen\nweb1,ops,2025-12-01 10:00\nweb2,dba,2025-12-05 10:00\n", "b": "Host,Owner,Last Seen\nWEB1,net,12/02/2025 10:00\nweb2,DBA,12/02/2025 10:00\n"}

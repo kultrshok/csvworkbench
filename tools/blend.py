@@ -35,6 +35,10 @@ HEADER_KINDS = [(kind, strength, re.compile(pattern)) for kind, strength, patter
 	("user name", 0.1, r"user(?: ?(?:name|id))?|log ?[io]n(?: ?(?:name|id))?|s ?am ?account ?name|account name"),
 	("ip address", 0.02, r"(?:%s )?ip(?: ?v4)?(?: ?address)?" % THING),
 	("cve", 0.02, r"cve(?: ?(?:id|number))?"),
+	("application", 0.0, r"(?:installed |display )?(?:application|app|software|program|product|package)s?(?: ?(?:name|title))?"),
+	("finding", 0.0, r"(?:vulnerability|finding|plugin)(?: ?(?:name|id|title))?"),
+	("patch", 0.0, r"(?:hot ?fix|patch|kb)(?: ?(?:name|id|number))?"),
+	("service", 0.0, r"service(?: name)?"),
 	("id", 0.0, r"(?:record |unique )?id|guid|uuid"),
 	("operating system", 0.0, r"operating system(?: name)?"),
 	("severity", 0.0, r"severity(?: (?:level|rating))?"),
@@ -54,6 +58,14 @@ HEADER_KINDS = [(kind, strength, re.compile(pattern)) for kind, strength, patter
 )]
 # fields that name the same thing, most trusted first: a row without the chosen one can be placed by another
 FAMILIES = (("serial number", "asset id", "mac address", "host name", "ip address"), ("employee id", "email", "user name"))
+# one machine has many of these, so they never link machines and can each have a row
+DETAIL_KINDS = ("application", "cve", "finding", "patch", "port", "service")
+# kinds where a second value is more data, not a disagreement
+EVERY_KINDS = DETAIL_KINDS + ("ip address", "mac address")
+SHARED_ID = "shared"
+ONE_FILE = "Only in one file"
+# why a row was left on its own
+NOT_PLACED = {"": "Nothing to match on", SHARED_ID: "Unclear: several records share its id"}
 # best field for telling which row is newest
 TIME_KINDS = ("last seen", "time stamp", "updated", "created", "first seen")
 
@@ -268,6 +280,9 @@ class Linker:
 		score = shared / min(len(pa.keys), len(pb.keys)) * unique * (0.7 + 0.3 * min(shared / 5, 1))
 		if (pa.isCounter or pb.isCounter) and not strength:
 			score *= 0.6 if sameHeader else 0.3
+		if self.kinds[a][0] in DETAIL_KINDS or self.kinds[b][0] in DETAIL_KINDS:
+			# two machines with the same application aren't the same machine
+			score *= 0.2
 		return score + (0.15 if sameHeader else 0) + strength
 
 	def helpers(self, f, kind):
@@ -277,19 +292,24 @@ class Linker:
 
 	def suggest(self, fileId, column):
 		"""The best partner in every other file for one field: ({file id: column or None}, average score)."""
-		picks, scores, kind = {fileId: column}, [], self.kinds[column][0]
-		mine = self.helpers(fileId, kind)
+		picks, scores, kind = {fileId: column}, {}, self.kinds[column][0]
 		for other in self.files:
 			if other == fileId:
 				continue
 			score, best = max(((self.score(fileId, column, other, c), c) for c in self.columns[other]), default=(0.0, None))
 			sameHeader = best is not None and self.kinds[best][0] == kind
 			picks[other] = best if score >= 0.4 or (score and sameHeader) else None
-			# no host name here, but an IP address that the first file can turn into one
-			if picks[other] is None:
-				score = max([score] + [min(self.score(fileId, a, other, b), 1.1) for k, a in mine for j, b in self.helpers(other, kind) if j == k])
-			scores.append(score)
-		return picks, sum(scores) / max(len(scores), 1)
+			scores[other] = score
+		# no host name there, but an id that leads to one, maybe through a third file
+		reached = [f for f in picks if picks[f] is not None]
+		for f in reached:
+			for other in self.files:
+				if picks[other] is None and other not in reached:
+					best = max((self.score(f, a, other, b) for k, a in self.helpers(f, kind) for j, b in self.helpers(other, kind) if j == k), default=0)
+					if best >= 0.4:
+						scores[other] = min(best, 1.1)
+						reached.append(other)
+		return picks, sum(scores.values()) / max(len(scores), 1)
 
 	def findOptions(self):
 		"""[(label, {file id: column or None}, score)]: the fields the files can be collapsed to, best first."""
@@ -361,11 +381,11 @@ class Linker:
 		"""Work out which record each row belongs to.
 
 		links: {file id: column, or None when the file has no such field}.
-		Returns ({file id: [key or None]}, {file id: [kind of id that placed the row]}, {"helped", "unclear"})."""
+		Returns ({file id: [key or None]}, {file id: [kind of id that placed the row]}, {"helped", "unclear", "shared"})."""
 		kind = self.linkKind(links)
 		keys = {f: [ids[0] if ids else "" for ids in self.ids(f, c, kind)] if c is not None else [""] * len(self.groups[f]) for f, c in links.items()}
 		how = {f: [kind if k else "" for k in mine] for f, mine in keys.items()}
-		counts = {"helped": 0, "unclear": 0}
+		counts = {"helped": 0, "unclear": 0, "shared": 0}
 		# web01 and web01.corp.example are one host, unless web01 exists in two domains
 		full = {}
 		hosts = [self.ids(f, c, "host name") for f in links for c in self.columns[f] if c == links[f] and kind == "host name" or c != links[f] and self.kinds[c][0] == "host name"]
@@ -383,46 +403,107 @@ class Linker:
 		return {f: [k or None for k in mine] for f, mine in keys.items()}, how, counts
 
 	def useHelpers(self, links, keys, how, kind, counts, short):
-		"""Place rows that have no key by another id, as long as that id points at one record only."""
-		values = {}
+		"""Place rows that have no key by another id, as long as that id points at one record only.
+
+		Links chain: an address can lead to a MAC address in one file, and that to a host name in another."""
+		ids = {}
 		for f in links:
-			values[f] = []
-			for k, c in self.helpers(f, kind):
-				if c != links[f]:
-					listed = self.ids(f, c, k)
-					values[f].append((k, [tuple(short.get(one, one) for one in ids) for ids in listed] if k == "host name" else listed))
+			listed = [(k, self.ids(f, c, k)) for k, c in self.helpers(f, kind) if c != links[f]]
 			if kind == "host name" and links[f] is not None:
 				# an IP address written where the host name goes still says which host it is
-				values[f].append(("ip address", self.ids(f, links[f], "ip address")))
+				listed.append(("ip address", self.ids(f, links[f], "ip address")))
+			for i in range(len(keys[f])):
+				mine = [(k, short.get(one, one) if k == "host name" else one) for k, column in listed for one in column[i]]
+				if mine:
+					ids[(f, i)] = mine
 		owner = {}
-		for f, mine in values.items():
-			for k, listed in mine:
-				for key, ids in zip(keys[f], listed):
-					if key:
-						for one in ids:
-							if owner.setdefault((k, one), key) != key:
-								owner[(k, one)] = ""
-		for f, mine in values.items():
-			for i, key in enumerate(keys[f]):
-				if key:
-					continue
-				ids = [(k, one) for k, listed in mine for one in listed[i]]
-				found = next((d for d in ids if owner.get(d)), None)
-				if found:
-					counts["helped"] += 1
-					keys[f][i], how[f][i] = owner[found], found[0]
-				else:
-					# rows that share an id nobody can name still belong together
-					found = next((d for d in ids if d not in owner), None)
-					if found:
-						keys[f][i], how[f][i] = found, found[0]
 
-	def shared(self, links):
-		"""Columns that several files fill: [{target, members, mode, isTime}]. mode is "one" column or "each" file's beside it."""
+		def learn(spot):
+			f, i = spot
+			for d in ids[spot]:
+				if owner.setdefault(d, keys[f][i]) != keys[f][i]:
+					# two records share this id, so it can't place anything
+					owner[d] = ""
+
+		def place(spot):
+			found = next((d for d in ids[spot] if owner.get(d)), None)
+			if found:
+				keys[spot[0]][spot[1]], how[spot[0]][spot[1]] = owner[found], found[0]
+			return bool(found)
+
+		def spread(waiting):
+			while True:
+				placed = [spot for spot in waiting if place(spot)]
+				if not placed:
+					return waiting
+				for spot in placed:
+					learn(spot)
+				done = set(placed)
+				waiting = [spot for spot in waiting if spot not in done]
+
+		waiting = []
+		for spot in ids:
+			if keys[spot[0]][spot[1]]:
+				learn(spot)
+			else:
+				waiting.append(spot)
+		before = len(waiting)
+		waiting = spread(waiting)
+		counts["helped"] = before - len(waiting)
+		# rows that share an id nobody can name still belong together
+		for k in next((g for g in FAMILIES if kind in g), ()):
+			for spot in waiting:
+				fresh = next((d for d in ids[spot] if d[0] == k and d not in owner), None)
+				if fresh and not place(spot):
+					keys[spot[0]][spot[1]], how[spot[0]][spot[1]] = fresh, k
+				if keys[spot[0]][spot[1]]:
+					learn(spot)
+			waiting = spread([spot for spot in waiting if not keys[spot[0]][spot[1]]])
+		for f, i in waiting:
+			how[f][i] = SHARED_ID
+		counts["shared"] = len(waiting)
+
+	def labelOf(self, c):
+		kind = self.kinds[c][0]
+		return kindLabel(kind) if kind in DETAIL_KINDS else self.table.columns[c].name
+
+	def detailLabels(self, links):
+		"""Fields that can split a record into several rows, such as Application. The likely ones come first."""
+		found = [c for f in links for c in self.columns[f] if c not in links.values() and c != self.times[f]]
+		found.sort(key=lambda c: self.kinds[c][0] not in DETAIL_KINDS)
+		return list(dict.fromkeys(self.labelOf(c) for c in found))
+
+	def detailColumns(self, links, label):
+		"""{file id: the column that holds this field, for the files that have it}"""
+		out = {}
+		for f in links:
+			for c in self.columns[f]:
+				if c not in links.values() and self.labelOf(c) == label:
+					out.setdefault(f, c)
+		return out
+
+	def guessDetail(self, links, keys):
+		"""Application, CVE and the like, when records have several of them. None when one row per record loses nothing."""
+		for label in self.detailLabels(links):
+			details = self.detailColumns(links, label)
+			if self.kinds[next(iter(details.values()))][0] not in DETAIL_KINDS:
+				return None
+			first, several = {}, set()
+			for f, c in details.items():
+				for key, row in zip(keys[f], self.groups[f]):
+					value = linkKey(row.values[c])
+					if key and value and first.setdefault(key, value) != value:
+						several.add(key)
+			if len(several) > len(first) * 0.02:
+				return label
+		return None
+
+	def shared(self, links, skip=()):
+		"""Columns that several files fill: [{target, members, mode, isTime}]. mode is "one" (the newest value), "all" values or "each" file's beside it."""
 		byKind = {}
 		for f in links:
 			for c in self.columns[f]:
-				if c not in links.values():
+				if c not in links.values() and c not in skip:
 					byKind.setdefault(self.kinds[c][0], {}).setdefault(c, set()).add(f)
 		out = []
 		for kind, members in byKind.items():
@@ -433,7 +514,7 @@ class Linker:
 			for group in [list(members)] if together else [[c] for c in members]:
 				if len(set().union(*(members[c] for c in group))) > 1:
 					isTime = kind in TIME_KINDS or any(self.profiles[f][c].type == "date" for c in group for f in members[c])
-					out.append({"target": group[0], "members": group, "mode": "each" if kind == "status" or isTime else "one", "isTime": isTime})
+					out.append({"target": group[0], "members": group, "mode": "each" if kind == "status" or isTime else "all" if kind in EVERY_KINDS else "one", "isTime": isTime})
 		return out
 
 
@@ -445,31 +526,40 @@ class Blend:
 		self.rows, self.order, self.issues, self.stats = [], [], [], {}
 		# (record name, column name, kept value, file it came from, other value, file that one came from)
 		self.differences = []
-		# [file name, rows in, rows matched with another file, rows only here, rows with nothing to match on]
+		# [file name, rows in, rows matched with another file, rows only here, rows not placed]
 		self.files = []
 
 
-def blendRows(linker, links, times, matchedBy, keep="newest", shared=(), useHelpers=True):
-	"""Collapse the files to one row per record. The imported rows aren't changed.
+def blendRows(linker, links, times, matchedBy, keep="newest", shared=(), useHelpers=True, details=None):
+	"""Collapse the files to one row per record, or per record and detail. The imported rows aren't changed.
 
 	links, times: {file id: column or None}. matchedBy: column that says how each row was matched.
 	keep: "newest", "all", or the id of the file that wins.
-	shared: entries from Linker.shared(); one with mode "each" also needs "columns": {file id: column for that file's own value}."""
-	table, out = linker.table, Blend()
+	shared: entries from Linker.shared(); one with mode "each" also needs "columns": {file id: column for that file's own value}.
+	details: {file id: column} from Linker.detailColumns(), for one row per host and application."""
+	table, out, details = linker.table, Blend(), details or {}
 	files = [f for f in linker.files if f in links]
 	if len(files) < 2 or all(links[f] is None for f in files):
 		raise CsvError("Pick the linking field first.")
 	width = len(table.columns)
 	rowsIn = sum(len(linker.groups[f]) for f in files)
 	keyColumn = next(links[f] for f in files if links[f] is not None)
+	detailColumn = next(iter(details.values()), None)
 	keys, how, stats = linker.resolve(links, useHelpers)
 	into = {c: s["target"] for s in shared for c in s["members"]}
+	into.update({c: detailColumn for c in details.values()})
 	own = {s["target"]: s["columns"] for s in shared if s["mode"] == "each"}
 	timeTargets = {s["target"] for s in shared if s["isTime"]}
+	everyTargets = {s["target"] for s in shared if s["mode"] == "all"}
 	names = {f: table.files[f]["name"] for f in files}
 	# for each file: (column in the new CSV, column the value comes from)
 	plan = {f: [(keyColumn if c == links[f] else into.get(c, c), c) for c in linker.columns[f]] for f in files}
 	kindOf = {t: linker.kinds[c][0] for f in files for t, c in plan[f]}
+	inShared = {s["target"] for s in shared}
+	timeTargets |= {t for f in files for t, c in plan[f] if linker.kinds[c][0] in TIME_KINDS or c == times.get(f)}
+	everyTargets |= {t for t, kind in kindOf.items() if kind in EVERY_KINDS and t not in inShared}
+	family = next((g for g in FAMILIES if linker.linkKind(links) in g), ())
+	idTargets = [t for t, kind in kindOf.items() if kind in family and t != keyColumn]
 	clock = Times()
 	records, loose = {}, 0
 	for rank, f in enumerate(files):
@@ -478,16 +568,19 @@ def blendRows(linker, links, times, matchedBy, keep="newest", shared=(), useHelp
 				loose += 1
 				key = loose
 			records.setdefault(key, []).append((f != keep, -clock.read(row, times.get(f)), rank, row, kind))
-	if (len(table.rows) + len(records)) * width > MAX_BLEND_CELLS:
-		raise CsvError("That's too much data to blend at once. Filter some rows out, or leave out files you don't need.")
 	if sum(len(found) for found in records.values()) != rowsIn:
 		raise CsvError("The blend lost track of some rows, so nothing was changed.")
 
-	tally = {f: [names[f], len(linker.groups[f]), 0, 0, 0] for f in files}
-	for found in records.values():
-		if len(found) > 1:
-			found.sort(key=lambda r: r[:3])
-		values, raw, lead, origin, keyTexts, clashes = [""] * width, {}, {}, {}, [], {}
+	def addValue(values, target, value):
+		"""Add a value to a list cell unless it's already there."""
+		if not any(sameValue(kindOf[target], value, v) for v in values[target].split("; ")):
+			values[target] = (values[target] + "; " + value)[:MAX_CELL_CHARS]
+			return True
+		return False
+
+	def reduce(found):
+		"""One output row from its source rows, newest first. Returns (values, raw, flag, clashes, origin)."""
+		values, raw, lead, origin, clashes = [""] * width, {}, {}, {}, {}
 		flag = ""
 		for _, age, _, row, _ in found:
 			f = row.fileId
@@ -498,8 +591,6 @@ def blendRows(linker, links, times, matchedBy, keep="newest", shared=(), useHelp
 				if not value:
 					continue
 				value = tidyId(kindOf[target], value)
-				if target == keyColumn:
-					keyTexts.append(value)
 				isFirst = (target, f) not in lead
 				first = lead.setdefault((target, f), age)
 				spots = [] if values[target] else [target]
@@ -507,7 +598,7 @@ def blendRows(linker, links, times, matchedBy, keep="newest", shared=(), useHelp
 					spots.append(own[target][f])
 				for spot in spots:
 					values[spot] = value
-					origin[spot] = f
+					origin[spot] = f, age
 					if row.raw and source in row.raw:
 						raw[spot] = row.raw[source]
 					elif target in timeTargets:
@@ -517,50 +608,93 @@ def blendRows(linker, links, times, matchedBy, keep="newest", shared=(), useHelp
 							raw[spot] = epoch
 				if values[target] == value or target == keyColumn or target in timeTargets or target in spots:
 					continue
-				if keep == "all":
-					if not any(sameValue(kindOf[target], value, v) for v in values[target].split("; ")):
-						values[target] = (values[target] + "; " + value)[:MAX_CELL_CHARS]
+				# unique data is kept: every application, every address, and several values one file gives at the same moment
+				if keep == "all" or target in everyTargets or origin[target] == (f, age):
+					if addValue(values, target, value):
 						raw.pop(target, None)
-				# an older row of the same file is just out of date
-				elif (isFirst or first == age) and not sameValue(kindOf[target], value, values[target]):
-					clashes[(target, value, f)] = None
-		if keyTexts:
-			# web01.corp.example says more than web01, and a name says more than an address
-			values[keyColumn] = max(keyTexts, key=lambda n: (not IP_RE.match(n), len(n)))
-			raw.pop(keyColumn, None)
+				elif not any(sameValue(kindOf[target], value, v) for v in values[target].split("; ")):
+					# an older row of the same file is out of date, which is worth listing but not a warning
+					clashes.setdefault((target, value, f), isFirst or first == age)
+		return values, raw, flag, clashes, origin
+
+	tally = {f: [names[f], len(linker.groups[f]), 0, 0, 0] for f in files}
+	seen = set()
+	for found in records.values():
+		if len(found) > 1:
+			found.sort(key=lambda r: r[:3])
 		used = {r[3].fileId for r in found}
-		kinds = list(dict.fromkeys(kindLabel(r[4]) for r in sorted(found, key=lambda r: r[2]) if r[4]))
-		values[0] = " + ".join(dict.fromkeys(names[f] for f in files if f in used))
-		values[matchedBy] = "Nothing to match on" if not found[0][4] else " and ".join(kinds) if len(used) > 1 else "Only in one file"
-		spot = 4 if not found[0][4] else 2 if len(used) > 1 else 3
+		placed = found[0][4]
+		if placed in ("", SHARED_ID):
+			matchText, spot = NOT_PLACED[placed], 4
+		elif len(used) > 1:
+			matchText, spot = " and ".join(dict.fromkeys(kindLabel(r[4]) for r in sorted(found, key=lambda r: r[2]))), 2
+		else:
+			matchText, spot = ONE_FILE, 3
 		for r in found:
 			tally[r[3].fileId][spot] += 1
-		# a difference the side-by-side columns already show isn't worth an orange row
-		loud = [d for d in clashes if d[0] not in own]
-		row = Row(values, found[0][3].fileId, found[0][3].line, "check" if loud else flag)
-		row.raw, row.files = raw or None, tuple(f for f in files if f in used)
-		out.rows.append(row)
-		name = values[keyColumn] or "(blank)"
-		for target, value, f in clashes:
-			out.differences.append((name, table.columns[target].name, values[target], names[origin[target]], value, names[f]))
-		for target, value, f in loud:
-			if len(out.issues) < MAX_BLEND_ISSUES:
-				issue = Issue("", 0, "check", "%s: %s differs" % (name[:80], table.columns[target].name), "Kept: %s (%s)" % (values[target], names[origin[target]]), "Also found: %s (%s)" % (value, names[f]))
-				issue.row = row
-				out.issues.append(issue)
+		groups = [found]
+		if details:
+			# rows that name no application say something about the host, so they count towards each of its rows
+			split, general = {}, []
+			for r in found:
+				column = details.get(r[3].fileId)
+				key = linkKey(r[3].values[column]) if column is not None else ""
+				if key:
+					split.setdefault(key, []).append(r)
+				else:
+					general.append(r)
+			if split:
+				groups = [sorted(g + general, key=lambda r: r[:3]) if general else g for g in split.values()]
+		keyTexts = [r[3].values[links[r[3].fileId]] for r in found if links[r[3].fileId] is not None]
+		# web01.corp.example says more than web01, and a name says more than an address
+		keyText = max((tidyId(kindOf[keyColumn], t) for t in keyTexts if t), key=lambda n: (not IP_RE.match(n), len(n)), default="")
+		for group in groups:
+			values, raw, flag, clashes, origin = reduce(group)
+			values[keyColumn] = keyText
+			raw.pop(keyColumn, None)
+			if len(groups) > 1:
+				# an address on one application's row is the host's address on all of them
+				for r in found:
+					for target, source in plan[r[3].fileId]:
+						if target in idTargets and r[3].values[source]:
+							value = tidyId(kindOf[target], r[3].values[source])
+							if not values[target]:
+								values[target], origin[target] = value, (r[3].fileId, r[1])
+							elif target in everyTargets:
+								addValue(values, target, value)
+			here = {r[3].fileId for r in group}
+			values[0] = " + ".join(dict.fromkeys(names[f] for f in files if f in here))
+			values[matchedBy] = matchText
+			# a difference the side-by-side columns already show isn't worth an orange row
+			loud = [c for c, warn in clashes.items() if warn and c[0] not in own]
+			row = Row(values, group[0][3].fileId, group[0][3].line, "check" if loud else flag)
+			row.raw, row.files = raw or None, tuple(f for f in files if f in here)
+			out.rows.append(row)
+			name = keyText or "(blank)"
+			for target, value, f in clashes:
+				difference = (name, table.columns[target].name, values[target], names[origin[target][0]], value, names[f])
+				if difference not in seen:
+					seen.add(difference)
+					out.differences.append(difference)
+			for target, value, f in loud:
+				if len(out.issues) < MAX_BLEND_ISSUES:
+					issue = Issue("", 0, "check", "%s: %s differs" % (name[:80], table.columns[target].name), "Kept: %s (%s)" % (values[target], names[origin[target][0]]), "Also found: %s (%s)" % (value, names[f]))
+					issue.row = row
+					out.issues.append(issue)
+		if (len(table.rows) + len(out.rows)) * width > MAX_BLEND_CELLS:
+			raise CsvError("That's too much data to blend at once. Filter some rows out, or leave out files you don't need.")
 
-	out.order = [keyColumn]
+	out.order = [keyColumn] + ([detailColumn] if details else [])
 	for target in dict.fromkeys(t for f in files for t, _ in plan[f]):
-		if target != keyColumn:
+		if target not in out.order:
 			out.order.append(target)
 			out.order += [own[target][f] for f in files if f in own.get(target, ())]
 	# the last two columns say how each row was matched and which files it was found in
 	out.order += [matchedBy, 0]
 	before = len(out.rows)
 	out.rows, _ = dedupeRows(out.rows, out.order)
-	flagged = sum(1 for r in out.rows if r.flag == "check")
 	out.files = [tally[f] for f in files]
-	out.stats = dict(stats, rowsIn=rowsIn, rowsOut=len(out.rows), duplicates=before - len(out.rows), matched=sum(1 for r in out.rows if len(r.files) > 1), flagged=flagged)
+	out.stats = dict(stats, rowsIn=rowsIn, rowsOut=len(out.rows), records=len(records), duplicates=before - len(out.rows))
 	return out
 
 

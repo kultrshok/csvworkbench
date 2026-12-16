@@ -1,6 +1,6 @@
 # CSV Workbench
 
-Version 0.3.0 · runs offline on Windows · Python 3.12 or 3.13
+Version 0.4.0 · runs offline on Windows · Python 3.12 or 3.13
 
 Import a pile of CSV files, let it repair them and blend them into one list, pick the columns and rows you want, and save a new CSV, a chart or a report.
 
@@ -55,6 +55,7 @@ It also works out the encoding (UTF-8, UTF-16, Windows-1252) and the separator (
 Turns dumps from several systems into one row per host, IP address, serial number or any other field. It uses the rows and columns showing in the top table, and the result replaces the new CSV (Undo brings the old one back). The imported rows don't change, and neither do the files.
 
 1. **Make one row for each:** pick the data point to collapse to. The best guess is filled in. When it can't tell what links the files, it asks and waits.
+   **and each:** when hosts have several applications, CVEs, patches, ports or services, this is filled in too, so each one gets its own row and facts like "installed" stay with the right application. Choose **(nothing else)** for one row per host with the applications in a list.
 2. Check the field and the time picked for each file. A file can also be left out.
 3. Check the columns that several files have, then press **Blend**.
 
@@ -67,15 +68,17 @@ It remembers the choice for each system's export (by a hash of its headers), so 
 | `Hostname`, `host_name`, `ComputerName`, `DNSName`, `FQDN` | All read as the host name. IP, MAC, serial, status, owner, last seen and others have patterns too. Values decide when headers say nothing |
 | `WEB01`, `web01.corp.example`, `CORP\web01$` | One host. If `web01` exists in two domains, the full names stay apart and the short one isn't guessed |
 | `010.000.000.005`, `10.0.0.5:443`, `10.0.0.5/24` | One address. MAC addresses match however they're punctuated |
-| No host name, only an IP address (or serial, asset tag, MAC) | Placed by that, if it points to exactly one host in the other files |
+| No host name, only an IP address (or serial, asset tag, MAC) | Placed by that, if it points to exactly one host in the other files. Links chain: IP to MAC in one file, MAC to host in another |
+| An address that several hosts share | It places nothing. Those rows stay on their own, marked **Unclear** |
+| The same application on two machines | Never joins them |
 | `N/A`, `unknown`, `localhost`, `0.0.0.0` and the like | Treated as blank, so they never pull unrelated machines together |
 | A field that lists several addresses | Any of them can place a row. When collapsing to IP address, the first one counts |
 
-**When systems disagree**, the row with the newest time wins. You can keep all values, or always trust one file, instead. Status and time columns also get one column per system (`Status (scanner)`, `Status (inventory)`). Other differences turn the row orange and are on the Fixes tab. Times with no time zone count as UTC, and slash dates are read month first.
+**Partial exports** work together: one with host and application, one with application and IP, and one with IP and host make one report.
 
-**Checking the result:** the summary counts every imported row once: matched, only in one file, or nothing to match on. **Save differences** writes every value that lost, with the file it came from. The last two columns say how each row was matched and which files it was found in, and **Show unmatched rows** filters to the rest.
+**When systems disagree**, the row with the newest time wins. Data that's simply more, such as a second address or application, is kept, with `; ` between values in one cell. You can keep all values, or always trust one file, instead. Status and time columns also get one column per system (`Status (scanner)`, `Status (inventory)`). Other differences turn the row orange and are on the Fixes tab. Times with no time zone count as UTC, and slash dates are read month first.
 
-One row per host means a file that lists many findings per host keeps only the newest of each column. Collapse to a different field, or keep all values, for those.
+**Checking the result:** the summary counts every imported row once: matched, only in one file, or not placed. **Save differences** writes every value that lost, with the file it came from. The last two columns say how each row was matched and which files it was found in, and **Show unmatched rows** filters to the rest.
 
 ## Charts
 
@@ -96,10 +99,11 @@ Bar, column, stacked, line, donut and big number, from either table. Pick what t
 
 ## Tests
 
-`tests\Run-Tests.cmd`, or `python tests\test_engine.py` (27 checks), `python tests\test_blend.py` (17 checks) and `python tests\test_gui.py` (35 checks, drives the app off-screen).
+`tests\Run-Tests.cmd`, or `python tests\test_engine.py` (27 checks), `python tests\test_blend.py` (22 checks) and `python tests\test_gui.py` (38 checks, drives the app off-screen).
 
 ## Changelog
 
+- **0.4.0:** blending chains links across partial exports, keeps every unique value, and can make one row per host and application.
 - **0.3.0:** Blend files: one row per host, IP address or other field from several files.
 - **0.2.0:** report PDFs print "Written by" and the username under the title.
 - **0.1.0:** first version.

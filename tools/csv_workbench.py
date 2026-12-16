@@ -994,7 +994,8 @@ class App:
 
 	def showBlend(self, linker):
 		ask, missing, leaveOut, noTime = "(pick a field)", "(not in this file)", "(leave this file out)", "(none)"
-		modes = {"one": "One column", "each": "One, plus one per file", "apart": "Kept separate"}
+		modes = {"one": "Newest value", "each": "Newest, plus one per file", "all": "Every value", "apart": "Kept separate"}
+		nothing = "(nothing else)"
 		columns, files, options = self.table.columns, linker.files, {o[0]: o[1] for o in linker.options}
 		saved = {f: self.settings["blends"].get(self.layoutOf(linker, f)) for f in files}
 		known = all(isinstance(entry, dict) for entry in saved.values()) and len({str(entry.get("goal")) for entry in saved.values()}) == 1
@@ -1005,6 +1006,10 @@ class App:
 		ttk.Label(top, text="Make one row for each", font=self.sourceGrid.bold).pack(side="left")
 		goal = ttk.Combobox(top, values=list(options), state="readonly", width=30)
 		goal.pack(side="left", padx=8)
+		ttk.Label(top, text="and each", font=self.sourceGrid.bold).pack(side="left")
+		detail = ttk.Combobox(top, values=[nothing], state="readonly", width=24)
+		detail.set(nothing)
+		detail.pack(side="left", padx=8)
 		head = tk.StringVar()
 		title = ttk.Label(box.body, textvariable=head)
 		title.pack(anchor="w", pady=(4, 8))
@@ -1045,7 +1050,7 @@ class App:
 		ttk.Label(box.body, text="Columns that several files have. Double-click one to change how it comes out:").pack(anchor="w", pady=(10, 2))
 		frame, tree = self.makeTree(box.body, (("Column", 190, "w"), ("Also called", 250, "w"), ("In the new CSV", 190, "w")), height=7)
 		frame.pack(fill="both", expand=True)
-		state = {"links": {}, "shared": [], "modes": {}}
+		state = {"links": {}, "shared": [], "modes": {}, "details": {}, "ownDetail": False}
 
 		def readColumn(f, variable):
 			return next((c for c in linker.columns[f] if columns[c].name == variable.get()), None)
@@ -1061,7 +1066,14 @@ class App:
 				seen = engine.Counter(k for mine in keys.values() for k in set(mine) if k)
 				for f, mine in keys.items():
 					counts[f].set("%s of %s rows match" % (format(sum(1 for k in mine if k and seen[k] > 1), ","), format(len(mine), ",")))
-			state["shared"] = linker.shared(links)
+				labels = linker.detailLabels(links)
+				detail.configure(values=[nothing] + labels)
+				if not state["ownDetail"]:
+					detail.set(linker.guessDetail(links, keys) or nothing)
+				elif detail.get() not in labels:
+					detail.set(nothing)
+			state["details"] = linker.detailColumns(links, detail.get())
+			state["shared"] = linker.shared(links, state["details"].values())
 			tree.delete(*tree.get_children())
 			for i, entry in enumerate(state["shared"]):
 				entry["mode"] = state["modes"].get(entry["target"], entry["mode"])
@@ -1072,6 +1084,8 @@ class App:
 				head.set("Set up the way you blended these exports last time. Check it, then press Blend.")
 			else:
 				head.set("Check how the files link, then press Blend. Capitals don't matter, and web01 matches web01.corp.example.")
+			if ready and state["details"]:
+				head.set(head.get() + "\nOne row for each %s of a record keeps the facts about it together. Choose %s for one row with a list." % (detail.get(), nothing))
 			title.configure(foreground="#555" if ready else "#b04a00")
 			go.configure(state="normal" if ready else "disabled")
 
@@ -1099,7 +1113,7 @@ class App:
 			item = tree.identify_row(event.y)
 			if item:
 				entry = state["shared"][int(item)]
-				steps = ["one", "each"] + (["apart"] if len(entry["members"]) > 1 else [])
+				steps = ["one", "each", "all"] + (["apart"] if len(entry["members"]) > 1 else [])
 				state["modes"][entry["target"]] = steps[(steps.index(entry["mode"]) + 1) % len(steps)]
 				fill()
 
@@ -1118,24 +1132,32 @@ class App:
 			self.table.padRows()
 			when = {f: readColumn(f, times[f]) for f in links}
 			rule = ("newest", "all")[keep.current()] if keep.current() < 2 else files[keep.current() - 2]
-			useHelpers, name = helpers.get(), goal.get()
+			useHelpers, details = helpers.get(), dict(state["details"])
+			name = goal.get() + (" and " + detail.get() if details else "")
 			for f, c in links.items():
-				self.settings["blends"][self.layoutOf(linker, f)] = {"goal": name, "link": "" if c is None else columns[c].key, "time": "" if when[f] is None else columns[when[f]].key}
+				self.settings["blends"][self.layoutOf(linker, f)] = {"goal": goal.get(), "detail": detail.get(), "link": "" if c is None else columns[c].key, "time": "" if when[f] is None else columns[when[f]].key}
 			for old in list(self.settings["blends"])[:-MAX_SAVED_BLENDS]:
 				del self.settings["blends"][old]
 			saveSettings(self.settings)
 			box.destroy()
 			self.setBusy("Blending...")
-			self.runJob(lambda: ("blended", blend.blendRows(linker, links, when, matchedBy, rule, shared, useHelpers), name, matchedBy))
+			self.runJob(lambda: ("blended", blend.blendRows(linker, links, when, matchedBy, rule, shared, useHelpers, details), name, matchedBy))
+
+		def chooseDetail(_event=None):
+			state["ownDetail"] = True
+			fill()
 
 		goal.bind("<<ComboboxSelected>>", choose)
+		detail.bind("<<ComboboxSelected>>", chooseDetail)
 		tree.bind("<Double-Button-1>", toggle)
 		go = ttk.Button(box.buttons, text="Blend", command=apply)
 		go.pack(side="left")
-		box.chosen, box.goal, box.go, box.keep, box.choose, box.pick, box.state, box.head = chosen, goal, go, keep, choose, pick, state, head
+		box.chosen, box.goal, box.go, box.keep, box.choose, box.pick, box.state, box.head, box.detail, box.chooseDetail = chosen, goal, go, keep, choose, pick, state, head, detail, chooseDetail
 		if known:
 			byKey = {f: {columns[c].key: columns[c].name for c in linker.columns[f]} for f in files}
 			goal.set(str(saved[files[0]].get("goal"))[:200])
+			detail.set(str(saved[files[0]].get("detail"))[:200])
+			state["ownDetail"] = True
 			for f, entry in saved.items():
 				chosen[f].set(byKey[f].get(str(entry.get("link")), missing))
 				times[f].set(byKey[f].get(str(entry.get("time")), noTime))
@@ -1159,7 +1181,7 @@ class App:
 	def showSummary(self, result, matchedBy):
 		stats, box = result.stats, Popup(self, "Blend summary")
 		ttk.Label(box.body, text="%s became %s." % (plural(stats["rowsIn"], "row"), format(stats["rowsOut"], ",")), font=self.sourceGrid.bold).pack(anchor="w")
-		frame, tree = self.makeTree(box.body, (("File", 230, "w"), ("Rows", 80, "e"), ("Matched another file", 140, "e"), ("Only in this file", 110, "e"), ("Nothing to match on", 140, "e")), height=min(max(len(result.files), 2), 12))
+		frame, tree = self.makeTree(box.body, (("File", 230, "w"), ("Rows", 80, "e"), ("Matched another file", 140, "e"), ("Only in this file", 110, "e"), ("Not placed", 100, "e")), height=min(max(len(result.files), 2), 12))
 		frame.pack(fill="both", expand=True, pady=8)
 		for name, *numbers in result.files:
 			tree.insert("", "end", values=[name] + [format(n, ",") for n in numbers])
@@ -1168,9 +1190,11 @@ class App:
 			lines.append("%s had no usable value in the linking field and were placed by another id." % plural(stats["helped"], "row"))
 		if stats["unclear"]:
 			lines.append("%s use a short host name that exists in two domains, so they were kept apart." % plural(stats["unclear"], "row"))
+		if stats["shared"]:
+			lines.append("%s have only an id that several records share, such as one address for many hosts, so they stay on their own." % plural(stats["shared"], "row"))
 		if stats["duplicates"]:
 			lines.append("%s with nothing to match on removed." % plural(stats["duplicates"], "duplicate"))
-		lines.append("%s where files disagree. The value that was kept and the others are in the list you can save." % plural(len(result.differences), "value"))
+		lines.append("%s lost to a newer one. Save differences lists each one with what was kept. Apart from older times, nothing else was dropped." % plural(len(result.differences), "value"))
 		lines.append("The last two columns of the new CSV say how each row was matched and which files it came from.")
 		for text in lines:
 			ttk.Label(box.body, text=text).pack(anchor="w")
@@ -1186,7 +1210,7 @@ class App:
 
 		def unmatched():
 			box.destroy()
-			self.applyFilter(self.builder, matchedBy, "is one of", {"Only in one file", "Nothing to match on"})
+			self.applyFilter(self.builder, matchedBy, "is one of", {blend.ONE_FILE, *blend.NOT_PLACED.values()})
 
 		ttk.Button(box.buttons, text="Show unmatched rows", command=unmatched).pack(side="left")
 		ttk.Button(box.buttons, text="Save differences...", command=save, state="normal" if result.differences else "disabled").pack(side="left", padx=4)
