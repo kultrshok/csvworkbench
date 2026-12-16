@@ -14,7 +14,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 MAX_FILE_BYTES = 200 * 1024 * 1024
 MAX_ROWS = 500_000
@@ -39,6 +39,8 @@ MOJIBAKE_RE = re.compile("Ã[\u0080-¿Œ-™]|â€|Â[ -¿]")
 WRAPPERS = {"'": "'", "`": "`", '"': '"', "‘": "’", "“": "”", "´": "´"}
 WRAPPER_STARTS = tuple(WRAPPERS)
 NUMBER_RE = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?(?:[eE][+-]?\d{1,3})?$")
+# 1.23457E+11: what a spreadsheet leaves of a long number
+ROUNDED_RE = re.compile(r"\d(?:\.\d+)?E\+(?:1[1-9]|[2-9]\d)")
 IP_RE = re.compile(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$")
 
 
@@ -466,6 +468,10 @@ def readCsv(path, unwrap=True, repair=True, hasHeader=True):
 		line, before, after = firstFix[(fix, c)]
 		level = "check" if "cut" in fix else "fixed"
 		parsed.note(line, level, "%s: cleaned %s in %s cell%s" % (parsed.headers[c], fix, format(count, ","), "" if count == 1 else "s"), before, after)
+	for c, name in enumerate(parsed.headers):
+		rounded = [(line, values[c]) for line, values, _ in parsed.rows if "E+" in values[c] and ROUNDED_RE.fullmatch(values[c])]
+		if rounded:
+			parsed.note(rounded[0][0], "check", "%s: a spreadsheet rounded %s long numbers. The real digits aren't in this file, so export it again without opening it in a spreadsheet" % (name, format(len(rounded), ",")), rounded[0][1])
 	if parsed.hiddenIssues:
 		parsed.issues.append(Issue(parsed.name, 0, "check", "%s more rows needed fixing and aren't listed" % format(parsed.hiddenIssues, ",")))
 	return parsed

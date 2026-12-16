@@ -1,6 +1,6 @@
 # CSV Workbench
 
-Version 0.4.0 · runs offline on Windows · Python 3.12 or 3.13
+Version 0.5.0 · runs offline on Windows · Python 3.12 or 3.13
 
 Import a pile of CSV files, let it repair them and blend them into one list, pick the columns and rows you want, and save a new CSV, a chart or a report.
 
@@ -65,11 +65,14 @@ It remembers the choice for each system's export (by a hash of its headers), so 
 
 | In the files | What happens |
 |---|---|
-| `Hostname`, `host_name`, `ComputerName`, `DNSName`, `FQDN` | All read as the host name. IP, MAC, serial, status, owner, last seen and others have patterns too. Values decide when headers say nothing |
+| `Hostname`, `host_name`, `ComputerName`, `DNSName`, `FQDN` | All read as the host name. Operating system, device ID, port, IP (v4 and v6), MAC, serial, SID, SHA and MD5 hashes, CVE, status, owner, last seen and others have patterns too |
+| A header that says nothing, such as `Value` | The values decide: IP, MAC (any punctuation), GUID, SID, MD5, SHA-1, SHA-256, SHA-512, email, CVE, KB number, port such as `443/tcp`, operating system or full host name |
+| `Source IP`, `Default Gateway`, `Public IP` | Kept apart from the machine's own address |
+| A long number a spreadsheet rounded, such as `1.23457E+11` | Links nothing, and the Fixes tab says so. Export that file again without opening it in a spreadsheet |
 | `WEB01`, `web01.corp.example`, `CORP\web01$` | One host. If `web01` exists in two domains, the full names stay apart and the short one isn't guessed |
 | `010.000.000.005`, `10.0.0.5:443`, `10.0.0.5/24` | One address. MAC addresses match however they're punctuated |
 | No host name, only an IP address (or serial, asset tag, MAC) | Placed by that, if it points to exactly one host in the other files. Links chain: IP to MAC in one file, MAC to host in another |
-| An address that several hosts share | It places nothing. Those rows stay on their own, marked **Unclear** |
+| An address that several hosts, network cards or serials share | It places nothing. Those rows stay on their own, marked **Unclear** |
 | The same application on two machines | Never joins them |
 | `N/A`, `unknown`, `localhost`, `0.0.0.0` and the like | Treated as blank, so they never pull unrelated machines together |
 | A field that lists several addresses | Any of them can place a row. When collapsing to IP address, the first one counts |
@@ -99,10 +102,11 @@ Bar, column, stacked, line, donut and big number, from either table. Pick what t
 
 ## Tests
 
-`tests\Run-Tests.cmd`, or `python tests\test_engine.py` (27 checks), `python tests\test_blend.py` (22 checks) and `python tests\test_gui.py` (38 checks, drives the app off-screen).
+`tests\Run-Tests.cmd`, or `python tests\test_engine.py` (28 checks), `python tests\test_blend.py` (29 checks) and `python tests\test_gui.py` (38 checks, drives the app off-screen).
 
 ## Changelog
 
+- **0.5.0:** patterns for common IT fields in headers and values, rounded long numbers flagged, shared addresses spotted by network card or serial, faster blending.
 - **0.4.0:** blending chains links across partial exports, keeps every unique value, and can make one row per host and application.
 - **0.3.0:** Blend files: one row per host, IP address or other field from several files.
 - **0.2.0:** report PDFs print "Written by" and the username under the title.

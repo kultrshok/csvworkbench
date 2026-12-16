@@ -53,8 +53,15 @@ class Headers(Case):
 	def test_spellings_of_the_same_field(self):
 		for kind, names in {
 			"host name": ("Hostname", "host_name", "HostName", "ComputerName", "Computer Name", "DNSName", "DNS Name", "FQDN", "Device Name", "server", "NetBIOS Name", "SystemName"),
-			"ip address": ("IP", "ip_addr", "IP Address", "IPv4 Address", "IPAddress", "Host IP"),
-			"mac address": ("MAC", "mac_address", "MACAddress", "Physical Address"),
+			"ip address": ("IP", "ip_addr", "IP Address", "IPv4 Address", "IPAddress", "Host IP", "IPv6", "IPv6Address", "ip_v4", "IP Addresses", "Last Known IP", "Private IP"),
+			"mac address": ("MAC", "mac_address", "MACAddress", "Physical Address", "MAC Addr", "Wi-Fi MAC", "Device MAC Address"),
+			"device id": ("Device ID", "deviceId", "MachineGUID", "Agent ID", "BIOS UUID", "Computer ID", "asset_uuid"),
+			"operating system": ("OS", "OS Name", "Operating System", "OperatingSystem", "host_os", "OSPlatform"),
+			"operating system version": ("OS Version", "os_build", "OperatingSystemVersion"),
+			"port": ("Port", "Port Number", "Open Ports", "tcp_port"),
+			"sha-256": ("SHA256", "SHA-256", "sha256_hash", "File SHA256", "Sha256Sum"),
+			"sha-1": ("SHA1", "SHA-1 Hash"), "md5": ("MD5", "md5_checksum", "FileMD5"),
+			"sid": ("SID", "User SID", "ObjectSid"), "cve": ("CVE", "CVE ID", "CVEs"),
 			"serial number": ("Serial", "Serial No.", "SerialNumber", "S/N", "Device Serial Number", "Service Tag"),
 			"status": ("Status", "Device Status", "current_status"),
 			"application": ("Application", "App", "app_name", "Software", "Installed Software", "ProductName"),
@@ -65,13 +72,59 @@ class Headers(Case):
 				self.assertEqual(blend.headerKind(name)[0], kind, name)
 
 	def test_near_misses_are_different_fields(self):
-		for a, b in (("Source IP", "IP Address"), ("Patch Status", "Status"), ("First Name", "Host Name"), ("Site ID", "Site"), ("Last Seen", "First Seen"), ("State", "Status"), ("MAC Vendor", "MAC Address")):
+		for a, b in (("Source IP", "IP Address"), ("Public IP", "IP Address"), ("Default Gateway", "IP Address"), ("Source Port", "Destination Port"), ("OS Version", "OS"), ("SHA1", "SHA256"), ("Device ID", "Device Name"), ("Patch Status", "Status"), ("First Name", "Host Name"), ("Site ID", "Site"), ("Last Seen", "First Seen"), ("State", "Status"), ("MAC Vendor", "MAC Address")):
 			self.assertNotEqual(blend.headerKind(a)[0], blend.headerKind(b)[0], (a, b))
 
 	def test_ids_are_tidied(self):
 		self.assertEqual([blend.hostKey(v) for v in ("CORP\\WEB01$", " Web01 ", "web01.", "N/A", "10.0.0.5", "localhost")], ["web01", "web01", "web01", "", "", ""])
 		self.assertEqual([blend.ipKey(v) for v in ("010.000.000.005", "10.0.0.5:443", "10.0.0.5/24", "FE80::1", "2001:DB8::0001", "DHCP", "127.0.0.1", "0.0.0.0", "169.254.3.4", "10.0.0.999")], ["10.0.0.5"] * 3 + ["", "2001:db8::1", "", "", "", "", ""])
-		self.assertEqual(len({blend.linkKey(v) for v in ("00:1A:2B:3C:4D:5E", "00-1a-2b-3c-4d-5e", "001a.2b3c.4d5e", "001A2B3C4D5E")}), 1)
+		self.assertEqual(len({blend.linkKey(v) for v in ("00:1A:2B:3C:4D:5E", "00-1a-2b-3c-4d-5e", "00 1A 2B 3C 4D 5E", "001a.2b3c.4d5e", "001a-2b3c-4d5e", "001A2B-3C4D5E", "001A2B3C4D5E")}), 1)
+
+
+class Values(Case):
+	def test_values_name_the_field(self):
+		h = "0123456789abcdef"
+		for kind, samples in {
+			"ip address": ("10.0.0.5", "10.0.0.5, 10.0.0.6", "2001:db8::5"),
+			"mac address": ("00:1A:2B:3C:4D:5E", "001a.2b3c.4d5e", "001A2B3C4D5E"),
+			"guid": ("6F9619FF-8B86-D011-B42D-00C04FC964FF", "{6f9619ff-8b86-d011-b42d-00c04fc964ff}"),
+			"sid": ("S-1-5-21-1004336348-1177238915-682003330-512",),
+			"md5": (h * 2,), "sha-1": (h * 2 + h[:8],), "sha-256": (h * 4, "sha256:" + h * 4), "sha-512": (h * 8,),
+			"cve": ("CVE-2025-12345",), "patch": ("KB5034441",), "port": ("443/tcp", "udp/53"), "email": ("a.b@corp.example",),
+			"operating system": ("Windows Server 2022 Datacenter", "Microsoft Windows 11 Pro", "Ubuntu 24.04 LTS", "Red Hat Enterprise Linux 9", "macOS 15.1"),
+			"host name": ("web01.corp.example",),
+			None: ("setup.exe", "Chrome", "1234", "windows team", "12:30", "1.2.3", "2025-01-01"),
+		}.items():
+			for text in samples:
+				tidied = text.casefold()
+				self.assertEqual(next((k for k, test in blend.VALUE_KINDS if test(tidied)), None), kind, text)
+
+	def test_unnamed_columns_are_lined_up_by_value(self):
+		h = lambda i: "%064x" % (i * 7919 ** 9)
+		self.load(
+			a="Name of thing,Value,Fingerprint\n" + "".join("srv%d.corp.example,10.0.0.%d,%s\n" % (i, i, h(i)) for i in range(1, 9)),
+			b="Hostname,IP Address,SHA256\n" + "".join("SRV%d,10.0.0.%d,SHA256:%s\n" % (i, i, h(i).upper()) for i in range(1, 9)))
+		rows = self.run_("Host name")
+		self.assertEqual(len(rows), 8)
+		self.assertEqual((rows[0]["Value"], rows[0]["Fingerprint"].count(";")), ("10.0.0.1", 0))
+		self.assertEqual(self.result.differences, [])
+
+	def test_another_machines_address_is_not_this_ones(self):
+		self.load(a="Hostname,Default Gateway\nweb1,10.0.0.254\nweb2,10.0.1.254\n", b="IP,App\n10.0.0.254,Router tool\n10.0.1.254,Router tool\n")
+		self.assertFalse([o for o in self.linker.options if o[0] == "Host name" and o[2] >= 0.5])
+		self.assertEqual(self.linker.helpers(1, "host name"), [])
+
+	def test_short_device_ids_do_not_place_rows_but_long_ones_do(self):
+		guid = "6f9619ff-8b86-d011-b42d-00c04fc9%04x"
+		self.load(a="Hostname,Device ID\nweb1,17\nweb2,18\n", b="Device ID,Status\n17,Up\n18,Down\n")
+		self.assertEqual(len(self.run_("Host name")), 4)
+		self.assertFalse(self.linker.isSure())
+		self.load(a="Hostname,Device ID\n" + "".join("web%d,%s\n" % (i, guid % i) for i in range(3)), b="DeviceGUID,Status\n" + "".join("{%s},Up\n" % (guid % i).upper() for i in range(3)))
+		self.assertEqual([r["Status"] for r in self.run_("Host name")], ["Up"] * 3)
+
+	def test_rounded_ids_place_nothing(self):
+		self.load(a="Hostname,Serial\nweb1,1.23457E+11\nweb2,SN2\nweb3,SN3\n", b="Serial,Status\n1.23457E+11,Up\nSN2,Down\nSN3,Up\n")
+		self.assertEqual({r["Hostname"]: r["Status"] for r in self.run_("Host name")}, {"web1": "", "web2": "Down", "web3": "Up", "": "Up"})
 
 
 class Collapsing(Case):
@@ -206,6 +259,33 @@ class Collapsing(Case):
 		# and with no host names anywhere, the ids still hold the rows together
 		self.load(a="App,IP\n" + "".join("Tool%d,10.0.0.%d\n" % (i, i) for i in many), b="IP,MAC\n" + "".join("10.0.0.%d,00:00:5E:00:53:%02X\n" % (i, i) for i in many))
 		self.assertEqual(len(self.run_()), 8)
+
+	def test_an_address_with_two_network_cards_is_shared(self):
+		"""Only one host name is known for 10.0.0.5, but two cards use it, so it can't place the application."""
+		hosts = "".join("web%d,10.0.0.%d,00:00:5E:00:53:%02X\n" % (i, i, i) for i in range(1, 6))
+		self.load(a="Host,IP,MAC\n" + hosts, b="IP,MAC\n10.0.0.5,00:00:5E:00:53:99\n10.0.0.4,00:00:5E:00:53:04\n", c="App,IP\nZoom,10.0.0.5\nSlack,10.0.0.4\n")
+		rows = self.run_("Host name")
+		self.assertEqual({r["Host"]: r["App"] for r in rows if r["Host"] in ("web4", "web5")}, {"web4": "Slack", "web5": ""})
+		self.assertEqual(self.result.stats["shared"], 1)
+
+	def test_twenty_partial_exports(self):
+		"""Four kinds of export, five times over. Only every fourth file has both a host name and an address."""
+		rng = random.Random(3)
+		files = {}
+		for n in range(20):
+			machines = rng.sample(range(1, 201), 200)
+			lines = {
+				0: lambda i: "SRV%03d.corp.example,10.1.0.%d" % (i, i), 1: lambda i: "App%d,10.1.0.%d" % (n, i),
+				2: lambda i: "srv%03d,App%d,Yes" % (i, n), 3: lambda i: "00-00-5e-00-53-%02x,010.001.000.%03d" % (i, i),
+			}[n % 4]
+			files["f%02d" % n] = ("Host,IP", "App Name,ip_addr", "ComputerName,Application,Installed", "MAC,IPv4 Address")[n % 4] + "\n" + "\n".join(map(lines, machines))
+		self.load(**files)
+		self.assertTrue(self.linker.isSure())
+		rows = self.run_()
+		self.assertEqual((len(rows), {len(r["App Name"].split("; ")) for r in rows}), (200, {10}))
+		for r in rows:
+			number = int(r["Host"][3:6])
+			self.assertEqual((r["IP"], int(r["MAC"][-2:], 16)), ("10.1.0.%d" % number, number))
 
 	def test_an_application_never_joins_machines(self):
 		self.load(a="Application,Vendor\nChrome,Google\nZoom,Zoom\nSlack,Slack\n", b="App,IP\nChrome,10.0.0.1\nZoom,10.0.0.2\nSlack,10.0.0.3\n")

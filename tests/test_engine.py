@@ -97,6 +97,10 @@ class Reading(unittest.TestCase):
 		self.assertEqual(values(read("k.csv", "a\tb\nx\ty\n", "utf-16")), [["x", "y"]])
 		self.assertEqual(values(read("l.csv", "a,b\nx\u200by\u00a0z,caf\u00c3\u00a9\n")), [["xy z", "caf\u00e9"]])
 
+	def test_rounded_long_numbers_are_flagged(self):
+		parsed = read("r.csv", "Serial,Size\n1.23457E+11,1.5E+3\n4.0E+14,2\n")
+		self.assertEqual([(i.level, i.text[:33]) for i in parsed.issues], [("check", "Serial: a spreadsheet rounded 2 long numbers"[:33])])
+
 	def test_limits(self):
 		with self.assertRaises(engine.CsvError):
 			read("m.csv", "\n\n")

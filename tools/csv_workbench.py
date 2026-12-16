@@ -1040,7 +1040,7 @@ class App:
 			ttk.Label(form, textvariable=counts[f], width=30).grid(row=i, column=3, sticky="w")
 
 		helpers = tk.BooleanVar(value=True)
-		ttk.Checkbutton(box.body, text="Place rows without it by another id (serial, asset tag, MAC, host name, IP, email) when that points to one record", variable=helpers, command=lambda: fill()).pack(anchor="w", pady=(8, 0))
+		ttk.Checkbutton(box.body, text="Place rows without it by another id (serial, device ID, asset tag, MAC, host name, IP, email) when that points to one record", variable=helpers, command=lambda: fill()).pack(anchor="w", pady=(8, 0))
 		row = ttk.Frame(box.body)
 		row.pack(fill="x", pady=(8, 0))
 		ttk.Label(row, text="When values differ, keep").pack(side="left")

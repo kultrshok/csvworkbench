@@ -3,6 +3,7 @@
 # Headers are matched by pattern first, then the values decide. Standard library only.
 
 import csv
+import functools
 import io
 import ipaddress
 import re
@@ -22,46 +23,62 @@ SHORT_WORDS = {
 	"dept": "department", "loc": "location", "sev": "severity", "ver": "version", "mfr": "manufacturer", "mfg": "manufacturer",
 	"os": "operating system", "acct": "account", "emp": "employee", "qty": "quantity", "mgr": "manager", "pc": "computer", "svr": "server",
 }
-THING = r"(?:host|device|computer|machine|server|system|node|asset|workstation|endpoint|net ?bios|client)"
+THING = r"(?:host|device|computer|machine|server|system|node|asset|workstation|endpoint|net ?bios|client|vm|virtual machine)"
+HASH = r"(?:file |process |image )?%s(?: ?(?:hash|sum|checksum|digest|value))?"
+WHEN = r"(?: (?:at|on|date|time))?"
 # (kind, how good a linking field it makes, pattern for the whole header once headerWords() has tidied it)
-HEADER_KINDS = [(kind, strength, re.compile(pattern)) for kind, strength, pattern in (
-	("serial number", 0.2, r"(?:%s )?(?:serial(?: ?number| id)?|s ?n)|service tag" % THING),
+HEADER_KINDS = [(kind, strength, re.compile(pattern.replace("THING", THING))) for kind, strength, pattern in (
+	("serial number", 0.2, r"(?:(?:THING|bios|chassis|hardware) )?(?:serial(?: ?number| id)?|s ?n)|service tag"),
 	("asset id", 0.2, r"asset ?(?:id|tag|number)"),
-	("host name", 0.25, r"%s ?name|host|computer|machine|server|endpoint|(?:%s )?(?:fqdn|fully qualified (?:domain|host) ?name|dns (?:host ?)?name)" % (THING, THING)),
+	("host name", 0.25, r"THING ?names?|hosts?|computer|machine|server|endpoint|(?:short|full|long) host ?name|(?:THING )?(?:fqdn|fully qualified (?:domain|host) ?name|dns (?:host ?)?name)"),
+	("device id", 0.2, r"(?:THING|agent|sensor|bios|hardware) ?(?:id|guid|uuid|unique id|identifier)"),
 	("employee id", 0.2, r"(?:employee|staff|personnel) ?(?:id|number)"),
 	("ticket number", 0.2, r"(?:ticket|incident)(?: ?(?:id|number))?"),
-	("mac address", 0.15, r"mac(?: ?address)?|(?:ethernet|physical) address"),
-	("email", 0.15, r"(?:user |work |primary )?(?:e ?mail|mail)(?: ?address)?"),
+	("mac address", 0.15, r"(?:(?:THING|primary|wi ?fi|wireless|wired|lan|ethernet|nic) )?mac(?: ?(?:address(?:es)?|id))?|(?:ethernet|physical|hardware|nic) address(?:es)?"),
+	("email", 0.15, r"(?:user |work |primary )?(?:e ?mail|mail)(?: ?address)?|user principal name|upn"),
+	("sid", 0.15, r"(?:user |account |object |security )?sid|security (?:id|identifier)"),
 	("user name", 0.1, r"user(?: ?(?:name|id))?|log ?[io]n(?: ?(?:name|id))?|s ?am ?account ?name|account name"),
-	("ip address", 0.02, r"(?:%s )?ip(?: ?v4)?(?: ?address)?" % THING),
-	("cve", 0.02, r"cve(?: ?(?:id|number))?"),
+	("ip address", 0.02, r"(?:(?:THING|primary|internal|private|local|lan|current|last|last known) )?ips?(?: ?v ?[46])?(?: ?address(?:es)?)?"),
+	("sha-256", 0.1, HASH % "sha ?(?:2 )?256"),
+	("sha-1", 0.1, HASH % "sha ?1"),
+	("sha-512", 0.1, HASH % "sha ?(?:2 )?512"),
+	("md5", 0.1, HASH % "md ?5"),
+	("cve", 0.02, r"cves?(?: ?(?:id|number))?"),
 	("application", 0.0, r"(?:installed |display )?(?:application|app|software|program|product|package)s?(?: ?(?:name|title))?"),
+	("application version", 0.0, r"(?:application|app|software|program|product|package) version"),
 	("finding", 0.0, r"(?:vulnerability|finding|plugin)(?: ?(?:name|id|title))?"),
-	("patch", 0.0, r"(?:hot ?fix|patch|kb)(?: ?(?:name|id|number))?"),
+	("patch", 0.0, r"(?:hot ?fix|patch|kb)(?: ?(?:name|id|number|article))?"),
 	("service", 0.0, r"service(?: name)?"),
-	("id", 0.0, r"(?:record |unique )?id|guid|uuid"),
-	("operating system", 0.0, r"operating system(?: name)?"),
+	("port", 0.0, r"(?:(?:open|tcp|udp|service|listening) )?ports?(?: ?number)?"),
+	("guid", 0.05, r"guid|uuid"),
+	("id", 0.0, r"(?:record |unique )?id"),
+	("operating system", 0.0, r"(?:THING )?operating system(?: (?:name|platform|type))?"),
+	("operating system version", 0.0, r"(?:THING )?operating system (?:version|build|release)"),
+	("domain", 0.0, r"(?:ad |windows |dns )?domain(?: name)?"),
 	("severity", 0.0, r"severity(?: (?:level|rating))?"),
-	("status", 0.0, r"(?:current |%s )?status|%s state" % (THING, THING)),
-	("owner", 0.0, r"(?:%s )?owner(?: name)?" % THING),
-	("location", 0.0, r"(?:%s )?(?:location|site)(?: name)?" % THING),
+	("status", 0.0, r"(?:(?:current|THING) )?status|THING state"),
+	("owner", 0.0, r"(?:THING )?owner(?: name)?"),
+	("location", 0.0, r"(?:THING )?(?:location|site)(?: name)?"),
 	("department", 0.0, r"department(?: name)?"),
-	("manufacturer", 0.0, r"manufacturer|vendor|make"),
-	("model", 0.0, r"(?:%s )?model(?: (?:name|number))?" % THING),
-	("port", 0.0, r"port(?: number)?"),
+	("manufacturer", 0.0, r"(?:THING )?(?:manufacturer|vendor|make)"),
+	("model", 0.0, r"(?:THING )?model(?: (?:name|number))?"),
 	("phone", 0.0, r"(?:tele)?phone(?: number)?"),
-	("first seen", 0.0, r"first (?:seen|found|detected|discovered)(?: (?:at|on|date|time))?"),
-	("last seen", 0.0, r"last (?:seen|contact|check ?in)(?: (?:at|on|date|time))?"),
+	("first seen", 0.0, r"first (?:seen|found|detected|discovered)" + WHEN),
+	("last seen", 0.0, r"last (?:seen|contact|check ?in)" + WHEN),
 	("time stamp", 0.0, r"(?:event |scan |report )?(?:epoch ?)?(?:time ?stamp|date ?time|time)|epoch"),
-	("created", 0.0, r"(?:date )?created(?: (?:at|on|date|time))?|creation (?:date|time)"),
-	("updated", 0.0, r"(?:date |last )?(?:updated|modified)(?: (?:at|on|date|time))?|last update"),
+	("created", 0.0, r"(?:date )?created" + WHEN + r"|creation (?:date|time)"),
+	("updated", 0.0, r"(?:date |last )?(?:updated|modified)" + WHEN + r"|last update"),
 )]
+STRENGTHS = {kind: strength for kind, strength, _ in HEADER_KINDS}
+HASH_KINDS = ("sha-256", "sha-1", "sha-512", "md5")
 # fields that name the same thing, most trusted first: a row without the chosen one can be placed by another
-FAMILIES = (("serial number", "asset id", "mac address", "host name", "ip address"), ("employee id", "email", "user name"))
+FAMILIES = (("serial number", "device id", "asset id", "mac address", "host name", "ip address"), ("employee id", "sid", "email", "user name"))
 # one machine has many of these, so they never link machines and can each have a row
-DETAIL_KINDS = ("application", "cve", "finding", "patch", "port", "service")
+DETAIL_KINDS = ("application", "cve", "finding", "patch", "port", "service") + HASH_KINDS
 # kinds where a second value is more data, not a disagreement
 EVERY_KINDS = DETAIL_KINDS + ("ip address", "mac address")
+# two different ones of these mean two machines, until something says otherwise
+ONE_MACHINE_KINDS = ("serial number", "device id", "asset id", "mac address")
 SHARED_ID = "shared"
 ONE_FILE = "Only in one file"
 # why a row was left on its own
@@ -73,7 +90,7 @@ TIME_KINDS = ("last seen", "time stamp", "updated", "created", "first seen")
 def headerWords(name):
 	"""HostName, host_name and HOST-NAME become "host name"; Serial No. becomes "serial number"."""
 	text = unicodedata.normalize("NFKC", name)
-	text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", text.replace("IPv", "Ipv")).casefold()
+	text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", re.sub(r"(?<=[A-Z]{2})s(?![a-z])", "", text.replace("IPv", "Ipv"))).casefold()
 	return " ".join(SHORT_WORDS.get(w, w) for w in re.findall(r"#|[^\W_]+", text))
 
 
@@ -87,11 +104,17 @@ def headerKind(name):
 
 
 def kindLabel(kind):
-	return {"ip address": "IP address", "mac address": "MAC address", "cve": "CVE", "id": "ID", "asset id": "Asset ID", "employee id": "Employee ID"}.get(kind, kind[:1].upper() + kind[1:])
+	text = re.sub(r"\b(?:ip|mac|cve|id|sid|guid|sha|md5)\b", lambda m: m.group().upper(), kind)
+	return text[:1].upper() + text[1:]
 
 
 # ------------------------------------------------------------ values
-MAC_RE = re.compile(r"(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}|(?:[0-9a-f]{4}\.){2}[0-9a-f]{4}")
+# 00:1a:2b:3c:4d:5e, 00-1a-..., 00 1a ..., 001a.2b3c.4d5e, 001a-2b3c-4d5e and 001a2b-3c4d5e
+MAC_RE = re.compile(r"[0-9a-f]{2}([:. -])(?:[0-9a-f]{2}\1){4}[0-9a-f]{2}|[0-9a-f]{4}([.:-])[0-9a-f]{4}\2[0-9a-f]{4}|[0-9a-f]{6}[:-][0-9a-f]{6}")
+GUID_RE = re.compile(r"\{?[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\}?")
+# a long number that a spreadsheet rounded: many different ids end up looking the same
+ROUNDED_RE = re.compile(r"\d(?:\.\d+)?e\+\d{1,3}", re.I)
+OS_RE = re.compile(r"(?:microsoft )?windows(?: server)? (?:\d|xp|vista|nt)|.*\b(?:ubuntu|debian|red ?hat|rhel|centos|fedora|suse|sles|alma ?linux|rocky linux|oracle linux|amazon linux|linux|mac ?os|os x|esxi|aix|solaris|freebsd|android|ios|ios-xe|nx-os|junos|pan-os|fortios|chrome ?os)\b")
 IP_PART_RE = re.compile(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?::\d{1,5}|/\d{1,2})?")
 DOMAIN_NAME_RE = re.compile(r"[a-z0-9_-]*[a-z][a-z0-9_-]*(?:\.[a-z0-9_-]+)+")
 # these mean "nothing here"; taken as real values they would pull unrelated rows together
@@ -104,8 +127,12 @@ NO_VALUE = {
 def linkKey(text):
 	"""Links match whatever the capitals and spacing, and however a MAC address is punctuated."""
 	text = " ".join(text.split()).casefold()
-	if len(text) in (14, 17) and MAC_RE.fullmatch(text):
-		text = re.sub(r"[:.-]", "", text)
+	if len(text) in (13, 14, 17) and MAC_RE.fullmatch(text):
+		text = re.sub(r"[:. -]", "", text)
+	elif len(text) in (36, 38) and GUID_RE.fullmatch(text):
+		text = text.strip("{}")
+	elif text.startswith(("sha", "md5")):
+		text = re.sub(r"^(?:sha-?\d+|md5)[:=]\s*(?=[0-9a-f]{32})", "", text)
 	return "" if text in NO_VALUE else text
 
 
@@ -115,6 +142,7 @@ def hostKey(text):
 	return "" if text in NO_VALUE or IP_PART_RE.fullmatch(text) else text
 
 
+@functools.lru_cache(maxsize=200_000)
 def ipKey(text):
 	"""010.001.002.003, 10.1.2.3:443 and 10.1.2.3/24 become 10.1.2.3. Anything that can't identify a machine is blank."""
 	text = text.strip().casefold()
@@ -133,9 +161,15 @@ def ipKey(text):
 	return "" if address.is_loopback or address.is_link_local or address.is_unspecified else str(address)
 
 
+@functools.lru_cache(maxsize=200_000)
 def idList(kind, text):
 	"""The ids in one cell. A cell often lists several IP or MAC addresses."""
-	parts = re.split(r"[;,|\s]+", text) if kind in ("ip address", "mac address") else (text,)
+	if ROUNDED_RE.fullmatch(text.strip()):
+		return ()
+	parts = re.split(r"[;,|\s]+" if kind == "ip address" else r"\s*[;,|]\s*", text) if kind in ("ip address", "mac address") else (text,)
+	if kind == "device id":
+		# device 17 in one system isn't device 17 in another; a long id is the same everywhere
+		parts = [t for t in parts if len(t.strip()) >= 12]
 	clean = {"host name": hostKey, "ip address": ipKey}.get(kind, linkKey)
 	return tuple(k for k in map(clean, parts) if k)
 
@@ -148,7 +182,10 @@ def tidyId(kind, text):
 def sameValue(kind, a, b):
 	if kind in ("ip address", "mac address"):
 		return set(idList(kind, a)) == set(idList(kind, b)) and bool(idList(kind, a))
-	return " ".join(a.split()).casefold() == " ".join(b.split()).casefold()
+	if " ".join(a.split()).casefold() == " ".join(b.split()).casefold():
+		return True
+	# the same hash or GUID, written another way
+	return (kind in HASH_KINDS or kind in ("guid", "device id")) and linkKey(a) == linkKey(b) != ""
 
 
 def roughKey(text):
@@ -160,6 +197,33 @@ def roughKey(text):
 		if DOMAIN_NAME_RE.fullmatch(text):
 			return text.split(".", 1)[0]
 	return text
+
+
+def fullMatch(pattern):
+	pattern = re.compile(pattern)
+	return lambda v: pattern.fullmatch(v)
+
+
+# what values look like, for headers that say nothing: (kind, test on the tidied lower-case text), first match wins
+VALUE_KINDS = (
+	("ip address", lambda v: idList("ip address", v)),
+	("mac address", lambda v: MAC_RE.fullmatch(v) or re.fullmatch(r"(?=.*[a-f])(?=.*\d)[0-9a-f]{12}", v)),
+	("guid", GUID_RE.fullmatch),
+	("sid", fullMatch(r"s-1-\d+(?:-\d+){1,14}")),
+	("sha-512", fullMatch(r"(?:sha-?512[:=])?[0-9a-f]{128}")),
+	("sha-256", fullMatch(r"(?:sha-?256[:=])?[0-9a-f]{64}")),
+	("sha-1", fullMatch(r"(?:sha-?1[:=])?[0-9a-f]{40}")),
+	("md5", fullMatch(r"(?:md5[:=])?[0-9a-f]{32}")),
+	("email", fullMatch(r"[^@\s]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+")),
+	("cve", fullMatch(r"cve-\d{4}-\d{4,7}")),
+	("patch", fullMatch(r"kb\d{6,8}")),
+	("port", fullMatch(r"\d{1,5} ?/ ?(?:tcp|udp)|(?:tcp|udp) ?[/:] ?\d{1,5}")),
+	("operating system", OS_RE.match),
+	# two dots at least, so setup.exe isn't taken for a machine
+	("host name", lambda v: v.count(".") > 1 and DOMAIN_NAME_RE.fullmatch(v)),
+)
+# a header with one of these names some other machine, network or file, whatever its values look like
+OTHERS_RE = re.compile(r"\b(?:source|src|destination|dest|dst|remote|peer|gateway|router|dns|dhcp|subnet|network|netmask|mask|public|external|nat|vpn|proxy|scanner|parent|previous|old|next|controller|manager|attacker|domain|url|site|file|process|image|path|by|owner|relay|management)\b")
 
 
 class Profile:
@@ -176,9 +240,8 @@ class Profile:
 		self.usable = len(self.keys) >= 2 and self.type != "date"
 		# 1, 2, 3... turns up in every file and proves nothing
 		self.isCounter = self.type == "number" and max(map(len, self.keys), default=0) < 6
-		# what the values look like, for headers that say nothing
-		tests = (("ip address", ipKey), ("mac address", lambda v: MAC_RE.fullmatch(v.strip().casefold())), ("host name", lambda v: DOMAIN_NAME_RE.fullmatch(v.strip().casefold())))
-		self.looks = next((kind for kind, test in tests if sample and sum(1 for v in sample if test(v)) > len(sample) / 2), None)
+		tidied = [" ".join(v.split()).casefold() for v in sample]
+		self.looks = next((kind for kind, test in VALUE_KINDS if sum(1 for v in tidied if test(v)) > len(tidied) * 0.6), None)
 
 
 class Times:
@@ -245,9 +308,30 @@ class Linker:
 		self.columns = {f: [c for c in columns if not table.columns[c].builtIn and f in table.columns[c].files] for f in self.files}
 		self.profiles = {f: {c: Profile(self.groups[f], c) for c in self.columns[f]} for f in self.files}
 		self.kinds = {c: headerKind(table.columns[c].name) for f in self.files for c in self.columns[f]}
+		self.readValues()
 		self.scores, self.idLists = {}, {}
 		self.times = {f: self.timeColumn(f) for f in self.files}
 		self.options = self.findOptions()
+
+	def readValues(self):
+		"""Name a column by its values when its header matches no pattern, such as IP addresses under "Value"."""
+		for f in self.files:
+			known = {self.kinds[c][0] for c in self.columns[f]}
+			found = {}
+			for c in self.columns[f]:
+				looks, header = self.profiles[f][c].looks, headerWords(self.table.columns[c].name)
+				other = OTHERS_RE.search(header.replace("file", "") if looks in HASH_KINDS else header)
+				if looks and looks not in known and self.kinds[c][0] not in STRENGTHS and not other:
+					found.setdefault(looks, []).append(c)
+			for kind, columns in found.items():
+				# two columns that look alike leave it open which one is meant
+				if len(columns) == 1:
+					self.kinds[columns[0]] = (kind, STRENGTHS[kind])
+
+	def strengthIn(self, f, c):
+		"""How good a linking field a column is. Small counting numbers under "Device ID" prove nothing."""
+		kind, strength = self.kinds[c]
+		return 0.0 if kind in ("device id", "guid") and self.profiles[f][c].isCounter else strength
 
 	def timeColumn(self, f):
 		"""The column that says how fresh a row is, or None."""
@@ -269,7 +353,7 @@ class Linker:
 	def compare(self, fileA, a, fileB, b):
 		pa, pb = self.profiles[fileA][a], self.profiles[fileB][b]
 		sameHeader = a == b or self.kinds[a][0] == self.kinds[b][0]
-		strength = min(self.kinds[a][1], self.kinds[b][1])
+		strength = min(self.strengthIn(fileA, a), self.strengthIn(fileB, b))
 		if not pa.usable or not pb.usable or (pa.type != pb.type and not sameHeader):
 			return 0.0
 		shared = len(pa.keys & pb.keys)
@@ -280,7 +364,7 @@ class Linker:
 		score = shared / min(len(pa.keys), len(pb.keys)) * unique * (0.7 + 0.3 * min(shared / 5, 1))
 		if (pa.isCounter or pb.isCounter) and not strength:
 			score *= 0.6 if sameHeader else 0.3
-		if self.kinds[a][0] in DETAIL_KINDS or self.kinds[b][0] in DETAIL_KINDS:
+		if any(self.kinds[c][0] in DETAIL_KINDS and self.kinds[c][0] not in HASH_KINDS for c in (a, b)):
 			# two machines with the same application aren't the same machine
 			score *= 0.2
 		return score + (0.15 if sameHeader else 0) + strength
@@ -288,7 +372,7 @@ class Linker:
 	def helpers(self, f, kind):
 		"""Other columns in a file that can place a row when it has no `kind`: [(kind, column)], most trusted first."""
 		family = next((g for g in FAMILIES if kind in g), ())
-		return [(k, c) for k in family if k != kind for c in self.columns[f] if self.kinds[c][0] == k]
+		return [(k, c) for k in family if k != kind for c in self.columns[f] if self.kinds[c][0] == k and not (k == "device id" and self.profiles[f][c].isCounter)]
 
 	def suggest(self, fileId, column):
 		"""The best partner in every other file for one field: ({file id: column or None}, average score)."""
@@ -339,7 +423,7 @@ class Linker:
 		return ranked
 
 	def strengthOf(self, option):
-		return max(self.kinds[c][1] for c in option[1].values() if c is not None)
+		return max(self.strengthIn(f, c) for f, c in option[1].items() if c is not None)
 
 	def familyOf(self, option):
 		kinds = {self.kinds[c][0] for c in option[1].values() if c is not None}
@@ -356,7 +440,7 @@ class Linker:
 		if score < 0.5 or lead < 0.05:
 			return False
 		f, c = linked[0]
-		return all(self.kinds[d][1] or not self.profiles[g][d].isCounter for g, d in linked) and all(self.score(f, c, g, d) >= 0.4 or (self.kinds[c][1] and self.kinds[c][0] == self.kinds[d][0]) for g, d in linked[1:])
+		return all(self.strengthIn(g, d) or not self.profiles[g][d].isCounter for g, d in linked) and all(self.score(f, c, g, d) >= 0.4 or (self.kinds[c][1] and self.kinds[c][0] == self.kinds[d][0]) for g, d in linked[1:])
 
 	def ids(self, f, column, kind):
 		"""The ids in one column, row by row."""
@@ -383,7 +467,8 @@ class Linker:
 		links: {file id: column, or None when the file has no such field}.
 		Returns ({file id: [key or None]}, {file id: [kind of id that placed the row]}, {"helped", "unclear", "shared"})."""
 		kind = self.linkKind(links)
-		keys = {f: [ids[0] if ids else "" for ids in self.ids(f, c, kind)] if c is not None else [""] * len(self.groups[f]) for f, c in links.items()}
+		# a short device id is fine when the person picked the field
+		keys = {f: [ids[0] if ids else "" for ids in self.ids(f, c, "id" if kind == "device id" else kind)] if c is not None else [""] * len(self.groups[f]) for f, c in links.items()}
 		how = {f: [kind if k else "" for k in mine] for f, mine in keys.items()}
 		counts = {"helped": 0, "unclear": 0, "shared": 0}
 		# web01 and web01.corp.example are one host, unless web01 exists in two domains
@@ -416,7 +501,18 @@ class Linker:
 				mine = [(k, short.get(one, one) if k == "host name" else one) for k, column in listed for one in column[i]]
 				if mine:
 					ids[(f, i)] = mine
-		owner = {}
+		owner, behind = {}, {}
+		for mine in ids.values():
+			strong = [d for d in mine if d[0] in ONE_MACHINE_KINDS]
+			if strong:
+				for d in mine:
+					if d[0] == "ip address":
+						behind.setdefault(d, set()).update(strong)
+
+		def trusted(d):
+			# an address seen with two network cards or serials is shared, unless they all lead to the same record
+			record, cards = owner.get(d), behind.get(d, ())
+			return bool(record) and (len({c[0] for c in cards}) == len(cards) or all(owner.get(c) == record for c in cards))
 
 		def learn(spot):
 			f, i = spot
@@ -426,7 +522,7 @@ class Linker:
 					owner[d] = ""
 
 		def place(spot):
-			found = next((d for d in ids[spot] if owner.get(d)), None)
+			found = next((d for d in ids[spot] if trusted(d)), None)
 			if found:
 				keys[spot[0]][spot[1]], how[spot[0]][spot[1]] = owner[found], found[0]
 			return bool(found)
