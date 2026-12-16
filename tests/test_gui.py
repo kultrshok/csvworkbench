@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+# test_gui: drives the app without a person. The window opens off-screen and closes by itself.
+"""python tests\\test_gui.py   -> prints PASS lines, exits 1 on the first failure."""
+
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "tools"))
+os.environ["APPDATA"] = tempfile.mkdtemp()
+
+import tkinter as tk
+from tkinter import filedialog, messagebox
+
+import csv_workbench as bench
+
+# no dialogs in a test: questions answer yes, except opening the finished PDF
+messagebox.askyesno = lambda title, text, **k: "Open it?" not in text
+messagebox.showerror = lambda *a, **k: print("ERROR DIALOG", a)
+
+
+def check(name, condition):
+	if not condition:
+		print("FAIL", name)
+		sys.exit(1)
+	print("PASS", name)
+
+
+def settle(app, seconds=0.3):
+	end = time.time() + seconds
+	while time.time() < end:
+		app.root.update()
+		time.sleep(0.01)
+
+
+def waitJob(app, limit=60):
+	end = time.time() + limit
+	while app.busy and time.time() < end:
+		settle(app, 0.1)
+	settle(app)
+
+
+def columnX(grid, column, part=0.4):
+	order = grid.view.order
+	return int(grid.gutter() - grid.left + sum(grid.widthOf(c) for c in order[:order.index(column)]) + grid.widthOf(column) * part)
+
+
+def dragTo(app, grid, x, y, target, tx, ty):
+	"""Press, move and release with real mouse events. Only the lookup of what's under the pointer is stood in for."""
+	real = app.targetGrid
+	app.targetGrid = lambda *a: target
+	dx = target.canvas.winfo_rootx() - grid.canvas.winfo_rootx()
+	dy = target.canvas.winfo_rooty() - grid.canvas.winfo_rooty()
+	grid.canvas.event_generate("<ButtonPress-1>", x=x, y=y)
+	grid.canvas.event_generate("<B1-Motion>", x=x + 10, y=y + 10)
+	grid.canvas.event_generate("<B1-Motion>", x=dx + tx, y=dy + ty)
+	grid.canvas.event_generate("<ButtonRelease-1>", x=dx + tx, y=dy + ty)
+	app.targetGrid = real
+	settle(app)
+
+
+def makeFiles(folder):
+	lines = ["Host Name,IP Address,Severity,Last Seen,Owner Note"]
+	for i in range(60):
+		lines.append("web%02d,10.0.0.%d,%s,%d,checked on time" % (i % 20, i % 20 + 1, ("High", "Medium", "Low")[i % 3], 1764547200000 + i * 43200000))
+	lines[5] = "web03,10.0.0.4,High,1764720000000,late, see ticket"
+	lines[9] = "'web07',`10.0.0.8`,Medium,1764892800000,\"stray"
+	first = folder / "scanner.csv"
+	first.write_text("\n".join(lines), encoding="utf-8")
+	second = folder / "inventory.csv"
+	second.write_text("host_name;site;severity\n" + "".join("db%02d;%s;Low\n" % (i, ("North", "South")[i % 2]) for i in range(1, 13)) + "db01;South;Low\n", encoding="utf-8")
+	return [first, second]
+
+
+def start(folder):
+	root = tk.Tk()
+	app = bench.App(root)
+	root.geometry("1400x860+6000+100")
+	settle(app)
+	app.startImport([str(p) for p in makeFiles(folder)])
+	waitJob(app)
+	return app
+
+
+def columnOf(app, name):
+	return next(i for i, c in enumerate(app.table.columns) if c.name == name)
+
+
+def main():
+	folder = Path(tempfile.mkdtemp())
+	app = start(folder)
+	top, bottom = app.sourceGrid, app.builderGrid
+	host, severity, seen = (columnOf(app, n) for n in ("Host Name", "Severity", "Last Seen"))
+	check("both files merge on common headers", len(app.table.rows) == 73 and [app.table.columns[c].name for c in app.table.commonColumns()] == ["Host Name", "Severity"])
+	check("epoch milliseconds become dates", app.table.rows[0].values[seen] == "2025-12-01 00:00:00")
+	check("split row is repaired", app.table.rows[4].values[-2] == "late, see ticket" or "late, see ticket" in app.table.rows[4].values)
+	check("ticks come off", app.table.rows[8].values[host] == "web07")
+	check("fixes are listed", len(app.fixTree.get_children()) > 2)
+
+	y = top.rowHeight // 2
+	dragTo(app, top, columnX(top, host), y, bottom, 100, 60)
+	check("dragging a header down adds the column and the rows", app.builder.order == [host] and len(app.builder.shown) == 73)
+	dragTo(app, top, columnX(top, severity), y, bottom, 5, 60)
+	check("drop position is kept", app.builder.order == [severity, host])
+	dragTo(app, bottom, columnX(bottom, severity), y, bottom, columnX(bottom, host, 0.9), y)
+	check("dragging inside a table moves the column", app.builder.order == [host, severity])
+	dragTo(app, bottom, columnX(bottom, severity), y, top, 200, 60)
+	check("dragging up takes it out", app.builder.order == [host])
+	app.undo()
+	check("undo brings it back", app.builder.order == [host, severity])
+	app.clearBuilder()
+	dragTo(app, top, 80, int(top.rowHeight * 2.5), bottom, 100, 60)
+	check("dragging a row down adds one row", len(app.builder.rows) == 1 and app.builder.rows[0] is app.source.shown[1] and 0 not in app.builder.order)
+	app.clearBuilder()
+
+	app.searchText.set("DB0")
+	settle(app, 0.6)
+	check("search counts matches", app.source.matchCount == 10)
+	app.findNext(1)
+	check("next goes to a match", app.source.shown[top.cursor[0]].values[host].startswith("db0"))
+	app.onlyMatches.set(True)
+	app.search()
+	check("only show matches", len(app.source.shown) == 10)
+	app.onlyMatches.set(False)
+	app.searchText.set("")
+	settle(app, 0.6)
+
+	app.applyFilter(app.source, severity, "equals", "high")
+	count = len(app.source.shown)
+	app.applySort(app.source, seen, True)
+	check("filter and sort", 0 < count < 73 and app.source.shown[0].values[seen] >= app.source.shown[1].values[seen])
+	top.pickColumn(host)
+	top.pickColumn(severity, toggle=True)
+	app.addPickedColumns()
+	check("the add button brings only the rows showing", len(app.builder.rows) == count and len(app.builder.order) == 2)
+	app.clearView(app.source)
+
+	app.freeze.set(False)
+	app.setFreeze()
+	top.top = 20
+	settle(app)
+	loose = top.rowAt(3)
+	app.freeze.set(True)
+	app.setFreeze()
+	settle(app)
+	check("header freezes and unfreezes", loose == 19 and top.rowAt(3) == -1)
+
+	row = app.source.shown[0]
+	app.onEdit(row, host, "edited")
+	check("edit", row.values[host] == "edited")
+	app.undo()
+	check("undo edit", row.values[host] == "web00")
+	app.epochBack(seen)
+	check("epoch numbers come back", row.values[seen] == "1764547200000")
+	app.undo()
+	app.zone.set("Local time")
+	app.setZone()
+	app.zone.set("UTC")
+	app.setZone()
+	check("time zone round trip", row.values[seen] == "2025-12-01 00:00:00")
+
+	for opener in (lambda: app.showFilter(app.source, severity), app.showColumns, lambda: app.showDedupe(top), app.showReport):
+		opener()
+		settle(app, 0.1)
+		# Tk only delivers keys to a window that has the focus
+		app.popup.focus_force()
+		app.root.update()
+		app.popup.event_generate("<Escape>")
+		settle(app, 0.1)
+		if app.popup.winfo_exists():
+			check("popup closes on Esc", False)
+	check("popups open and close on Esc", True)
+
+	filedialog.asksaveasfilename = lambda **k: str(folder / "new.csv")
+	app.saveCsv()
+	check("new CSV is saved", (folder / "new.csv").read_text(encoding="utf-8-sig").startswith("Host Name,Severity\n"))
+
+	app.tabs.select(1)
+	settle(app, 0.2)
+	panel = app.chartPanel
+	panel.vars["group"].set("Severity")
+	panel.vars["split"].set("Source file")
+	panel.vars["kind"].set("Stacked column")
+	panel.soon()
+	settle(app, 0.8)
+	check("chart preview draws", panel.photo is not None and len(panel.numbers.get_children()) == 3)
+	panel.addToReport()
+	words = {"title": "Monthly scan", "kicker": "Briefing", "subtitle": "Made-up data"}
+	path = app.writeReport(folder / "report.md", words, app.builder, True, 500, True, True)
+	check("report Markdown and chart are saved", path.is_file() and (folder / "visuals" / "report_chart1.png").is_file())
+	app.buildPdf(path)
+	waitJob(app)
+	check("PDF is built", (folder / "report.pdf").is_file())
+
+	app.fileTree.selection_set("2")
+	app.removeFile()
+	check("taking a file out drops its rows and columns", len(app.table.rows) == 60 and all(app.table.columns[c].name != "site" for c in app.source.order))
+	app.close()
+	print("ALL PASS")
+
+
+if __name__ == "__main__":
+	main()

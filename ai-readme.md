@@ -1,0 +1,61 @@
+# CSV Workbench: ai-readme
+
+The handbook for a session changing this code without the conversation it was built in. Read it, then README.md. Update both and VERSION in the same pass as any change.
+
+## 1. Rules that apply here
+
+- **Anonymous and unbranded.** No names, handles, emails, employer names, machine names or drive letters in code, comments, docs, tests or commits. Sample data is made up.
+- **Exception:** report PDFs do carry the username of the person who builds them, as the author property. It's a work requirement, so never blank it. It applies to the output, not to anything in the repo.
+- **Offline.** No network use of any kind. Tests never touch the network.
+- **Pinned packages with hashes** for Windows 64-bit, Python 3.12 and 3.13. Only Pillow (charts) and reportlab (PDF) are used; the engine is standard library only.
+- **Hostile input.** Size limits on everything, no eval, commands as argument lists, plain-text matching only (never a user pattern), numbers from settings and fields clamped, CSV cells defused on export.
+- **Never overwrite without asking**; `.bak` of what was there.
+- Tabs, camelCase, comments on their own line, `.cmd` files CRLF, `Setup-Python.ps1` UTF-8 with BOM and CRLF. Keep lines marked `hand-edited, keep`. Change only the lines needed.
+- Versions are x.y.z, each place 0 to 9. Bump `VERSION`, `VERSION` in `csv_engine.py` and the README header together.
+
+## 2. Design intent
+
+- Two stacked tables: imported data on top, the new CSV below. Drag and drop or buttons.
+- Repairs are automatic but never silent: each one is an `Issue` with before and after text. A guess is flagged `check` (orange), a sure fix `fixed` (green). When unsure, keep all the text.
+- What a table shows is what it saves.
+- The report output stays inside what `md_to_pdf.py` reads.
+
+## 3. File map
+
+| File | Role |
+|---|---|
+| `tools/csv_engine.py` | Reading, repair, epoch, `Table` (merge), `View` (order, filter, sort, search), `dedupeRows`, `chartData`, `exportCsv`, `buildMarkdown`, `writeSafely` |
+| `tools/chart_draw.py` | `drawChart(spec, data, size)` -> Pillow picture; `pngBytes()` |
+| `tools/grid.py` | `Grid`: canvas table that draws only visible cells; selection, dragging, resizing, in-place edit |
+| `tools/csv_workbench.py` | `App` (window, jobs, undo, menus), `ChartPanel`, `Popup` |
+| `tools/md_to_pdf.py`, `tools/pdfdoc.py` | Report builder. **Identical copies from Report Prep**: change them there and copy them here |
+| `tools/Setup-Python.ps1` | Python and package setup; copy of the shared one |
+
+## 4. How it works
+
+- **Reading (`readCsv`):** decode, find the separator by the steadiest column count, then `readRecords()` line by line. A line with an odd number of quotes is joined with the next ones only if that gives the expected column count (up to 100 lines); otherwise its quotes are treated as strays.
+- **Too many columns (`repairWide`):** drop empty extras; else re-split with `'` or a backtick as the quote; else try rejoining at every position and score each against `ColumnProfile` (share of each type in good rows, known values, length). A lead of 0.5 or more counts as sure.
+- **Merging:** columns match on `headerKey()` (letters and digits only, lower case). Column 0 is always the source file name (`builtIn`). Rows are `Row` objects shared by both views, so an edit shows in both.
+- **Epoch:** digits decide the unit (10, 13, 16, 19) per value, within 2001 to five years ahead. `looksLikeEpoch()` decides what converts by itself. The original stays in `row.raw[column]`; `renderEpoch()` redraws a column when the zone changes.
+- **Undo:** `remember(label, extra)` saves both views and the row list; `extra` undoes changed cells. Importing or taking out a file clears it.
+- **Jobs:** importing and PDF building run on a thread that posts to `App.queue`; `pump()` handles them on the Tk thread. Threads never touch widgets.
+- **Report escaping (`mdText`):** the builder decodes HTML entities and reads `\\*`; other backslash escapes print as they are, so use entities.
+- **Chart colours:** fixed order, checked for colour-blind separation between neighbours. Don't reorder or cycle them; Other is grey.
+
+## 5. Recipes
+
+- **New repair:** cell-level goes in `cleanCell()` (add its first character to the quick test in `readCsv`), row-level in the `readCsv` loop with `parsed.note()`. Add a test.
+- **New filter:** add to `FILTER_OPS` and `makeTest()`.
+- **New chart:** add to `KINDS`, write a `drawX(canvas, spec, data, area)`, call it from `drawChart()`.
+
+## 6. Testing
+
+`python tests/test_engine.py` and `python tests/test_gui.py` must both pass before a version bump.
+
+## 7. Backlog
+
+- Match rows side by side on a key column (a join). Not asked for yet.
+
+## 8. Changelog
+
+- **0.1.0:** first version.

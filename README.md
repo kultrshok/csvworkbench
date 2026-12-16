@@ -1,0 +1,76 @@
+# CSV Workbench
+
+Version 0.1.0 · runs offline on Windows · Python 3.12 or 3.13
+
+Import a pile of CSV files, let it repair and merge them, pick the columns and rows you want, and save a new CSV, a chart or a report.
+
+## Start
+
+Double-click **CSV Workbench.cmd**, or drop CSV files onto it. The first run installs three pinned, hash-checked packages for your user (no admin rights). Later runs skip that.
+
+## Use
+
+1. **Import files** or **Import folder**. Every file lands in the top table.
+2. Pick what you want in the new CSV: drag column headers or rows down to the bottom table, or pick them and press **Add columns** / **Add rows**.
+   - Adding columns first brings every row showing above, so filter first to bring fewer.
+   - Adding rows first brings every column showing above.
+3. **Save new CSV**, or **Report** for the Markdown (and PDF, if ticked).
+
+| To | Do this |
+|---|---|
+| Pick several | Ctrl-click or Shift-click headers or rows; Ctrl+A picks every row |
+| Move a column | Drag its header sideways, in either table |
+| Sort, filter, rename, hide, combine | The arrow at the right of a header, or right-click it |
+| Take something out of the new CSV | Drag it back up, press Delete, or use **Take out** |
+| Search | Type in Search (Ctrl+F). F3 and Shift+F3 step through. Tick **Only show matches** to narrow the tables |
+| Fix a cell | Double-click it or press F2. The change shows in both tables; the file on disk isn't touched |
+| Go back | Ctrl+Z, up to 30 steps |
+| Let the header scroll away | Untick **Freeze header row** |
+
+Both tables save exactly what they show: order, sort and filters included.
+
+## What it repairs
+
+Everything it changes is listed on the **Fixes** tab with the text before and after. Click a line to jump to its row. Row numbers are green where a row was fixed and orange where it needs a look.
+
+| Problem | What happens |
+|---|---|
+| Quotes, ticks or backticks around a field (`'web01'`, `="007"`) | Taken off. `it's` and `'a' or 'b'` are left alone |
+| A stray quote that would swallow the next rows | Only its own line is affected |
+| A comma inside a field that pushed the row into extra columns | Rejoined where the column types fit best. Orange when two spots fit about equally |
+| Rows with too few columns | Filled with blanks, orange. Joined with the next line when a line break clearly split them |
+| Hidden characters, non-breaking spaces, garbled accents | Cleaned |
+| Title lines above the header, repeated headers, nameless columns | Skipped, dropped, named Column 4 and so on |
+
+It also works out the encoding (UTF-8, UTF-16, Windows-1252) and the separator (comma, semicolon, tab, pipe). **Import options** turns the repairs off or says the first row isn't a header; set it before importing.
+
+**Common headers:** `Host Name`, `host_name` and `HOSTNAME` become one column. **Columns** lists every header, how many files have it, and a button to show only the common ones. Headers that differ more than that (`src` and `Source IP`) are joined by hand with **Combine into** on the header menu. Rows are stacked, not matched side by side.
+
+**Epoch times:** seconds, milliseconds, microseconds and nanoseconds become `2026-01-31 14:05:09`, even mixed in one column. It's automatic when the header sounds like a time, or the values have 13 or more digits and the header doesn't sound like an id. Any other column: header menu, **Turn epoch times into dates**. The same menu puts the numbers back. Choose UTC or local time at the top right.
+
+**Remove duplicates:** pick which columns must match. It shows the count before removing anything.
+
+## Charts
+
+Bar, column, stacked, line, donut and big number, from either table. Pick what to group by and what to show: a count, sum, average, smallest or largest. Dates group by hour, day, week, month, quarter or year. Small groups past **Show top** fold into Other. **Save picture** writes a PNG; **Add to report** puts the chart in the report. A chart in the report is a snapshot: change the data and you add it again.
+
+## Reports
+
+**Report** writes Markdown for the report builder, with chart pictures in `visuals\` beside it. Tick **Build the PDF too** to run the builder (`tools\md_to_pdf.py`). A page fits 12 columns, and cells over 200 characters are shortened in the report (never in the CSV).
+
+## Limits and safety
+
+- No network use at all. No telemetry. Nothing inside a file is ever run.
+- 200 MB a file, 500,000 rows and 1,000 columns in total. A 200,000-row, 12-column file imports in about 5 seconds.
+- Cells that start with `=`, `+`, `-` or `@` get a leading `'` in the saved CSV so a spreadsheet won't run them. Plain numbers such as -5 are left alone.
+- Saving over a file asks first and keeps the old one as `.bak`. A PDF asks first.
+- A report PDF's author property is the username of the person who builds it, which is a work requirement. Dates are empty, and chart pictures carry no properties.
+- Settings are kept in `%APPDATA%\CsvWorkbench\settings.json`: options, last folder, window size.
+
+## Tests
+
+`tests\Run-Tests.cmd`, or `python tests\test_engine.py` (27 checks) and `python tests\test_gui.py` (27 checks, drives the app off-screen).
+
+## Changelog
+
+- **0.1.0:** first version.
