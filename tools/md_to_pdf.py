@@ -6,6 +6,7 @@
 	python tools\\md_to_pdf.py "reports\\*.md" --output-folder pdf --force
 
 Each Markdown file becomes a PDF with the same name, next to it or in --output-folder.
+The report says who wrote it, under the title: the username of the person running this, or --author.
 A PDF that's already there is only replaced with --force.
 
 Supported Markdown:
@@ -37,9 +38,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from reportlab.platypus.doctemplate import LayoutError
 
-from pdfdoc import FULL_WIDTH, build, bullet, callout, code, h1, h2, h3, headerBlock, img, numbered, pageBreak, para, table
+from pdfdoc import FULL_WIDTH, build, bullet, callout, code, currentUsername, h1, h2, h3, headerBlock, img, numbered, pageBreak, para, table, writtenBy
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 MAX_REPORT_BYTES = 20 * 1024 * 1024
 # narrowest column, in DXA, so short columns stay readable
@@ -123,7 +124,8 @@ def findPicture(target, folder):
 class Reader:
 	"""Walks the Markdown lines and collects pdfdoc flowables in .flow."""
 
-	def __init__(self, text, folder, warn=print):
+	def __init__(self, text, folder, warn=print, author=None):
+		self.author = author or currentUsername()
 		self.lines = text.splitlines()
 		self.folder = folder
 		self.warn = warn
@@ -156,6 +158,7 @@ class Reader:
 		match = TITLE_RE.match(self.peek() or "")
 		if not match:
 			self.at = 0
+			self.flow.append(writtenBy(self.author))
 			return
 		self.title, subtitle = match.group(1).strip(), ""
 		self.at += 1
@@ -164,7 +167,7 @@ class Reader:
 		if match:
 			self.kicker, subtitle = match.group(1).strip(), match.group(2).strip()
 			self.at += 1
-		self.flow += headerBlock(self.kicker, toMarkup(self.title), toMarkup(subtitle), bigGap="WHITEPAPER" in self.kicker.upper())
+		self.flow += headerBlock(self.kicker, toMarkup(self.title), toMarkup(subtitle), bigGap="WHITEPAPER" in self.kicker.upper(), author=self.author)
 
 	def readHeading(self, match):
 		text = toMarkup(match.group(2).strip())
@@ -255,7 +258,7 @@ def convertFile(mdPath, outputFolder=None, author=None, force=False):
 	pdfPath = folder / (mdPath.stem + ".pdf")
 	if pdfPath.exists() and not force:
 		raise ValueError("%s is already there. Add --force to replace it" % pdfPath)
-	reader = Reader(mdPath.read_text(encoding="utf-8-sig", errors="replace"), mdPath.resolve().parent)
+	reader = Reader(mdPath.read_text(encoding="utf-8-sig", errors="replace"), mdPath.resolve().parent, author=author)
 	reader.readTitle()
 	reader.readBody()
 	title = reader.title or mdPath.stem
@@ -265,7 +268,7 @@ def convertFile(mdPath, outputFolder=None, author=None, force=False):
 	handle, temp = tempfile.mkstemp(prefix="~", suffix=".tmp", dir=str(folder))
 	os.close(handle)
 	try:
-		build(temp, reader.flow, title, footer, author)
+		build(temp, reader.flow, title, footer, reader.author)
 		os.replace(temp, pdfPath)
 	finally:
 		if os.path.exists(temp):
@@ -285,7 +288,7 @@ def main(argv=None):
 	parser = argparse.ArgumentParser(prog="md_to_pdf", description="Turn Markdown reports into PDFs.")
 	parser.add_argument("files", nargs="+", metavar="report.md", help="Markdown files; wildcards are fine")
 	parser.add_argument("--output-folder", help="where the PDFs go (default: next to each .md file)")
-	parser.add_argument("--author", help="author to put in the PDF's properties (default: the username of the person running this)")
+	parser.add_argument("--author", help="name for the Written by line and the PDF's author property (default: the username of the person running this)")
 	parser.add_argument("--force", action="store_true", help="replace PDFs that are already there")
 	args = parser.parse_args(argv)
 	paths = expandPaths(args.files)

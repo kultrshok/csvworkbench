@@ -5,7 +5,7 @@ The handbook for a session changing this code without the conversation it was bu
 ## 1. Rules that apply here
 
 - **Anonymous and unbranded.** No names, handles, emails, employer names, machine names or drive letters in code, comments, docs, tests or commits. Sample data is made up.
-- **Exception:** report PDFs do carry the username of the person who builds them, as the author property. It's a work requirement, so never blank it. It applies to the output, not to anything in the repo.
+- **Exception:** report PDFs do carry the username of the person who builds them, under the title and as the author property. It's a work requirement, so never remove it. It applies to the output, not to anything in the repo.
 - **Offline.** No network use of any kind. Tests never touch the network.
 - **Pinned packages with hashes** for Windows 64-bit, Python 3.12 and 3.13. Only Pillow (charts) and reportlab (PDF) are used; the engine is standard library only.
 - **Hostile input.** Size limits on everything, no eval, commands as argument lists, plain-text matching only (never a user pattern), numbers from settings and fields clamped, CSV cells defused on export.
@@ -58,4 +58,5 @@ The handbook for a session changing this code without the conversation it was bu
 
 ## 8. Changelog
 
+- **0.2.0:** "Written by" line in report PDFs.
 - **0.1.0:** first version.

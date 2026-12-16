@@ -255,14 +255,20 @@ def rule():
 	return line
 
 
-def headerBlock(kicker, title, subtitle, bigGap=False):
-	"""Type label, title, grey subtitle line and a rule."""
+def writtenBy(author):
+	return Paragraph(escape(safeText("Written by %s" % author)), S["headerLine"])
+
+
+def headerBlock(kicker, title, subtitle, bigGap=False, author=None):
+	"""Type label, title, grey subtitle line, who wrote it if given, and a rule."""
 	gap = [Spacer(1, 2.2 * inch)] if bigGap else []
+	byline = [writtenBy(author)] if author else []
 	return gap + [
 		Paragraph(escape(safeText(kicker)), S["kicker"]),
 		Spacer(1, 4),
 		Paragraph(md(title), S["title"]),
 		Paragraph(md(subtitle), S["headerLine"]),
+	] + byline + [
 		rule(),
 		Spacer(1, 8),
 	]

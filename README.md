@@ -1,6 +1,6 @@
 # CSV Workbench
 
-Version 0.1.0 · runs offline on Windows · Python 3.12 or 3.13
+Version 0.2.0 · runs offline on Windows · Python 3.12 or 3.13
 
 Import a pile of CSV files, let it repair and merge them, pick the columns and rows you want, and save a new CSV, a chart or a report.
 
@@ -64,7 +64,7 @@ Bar, column, stacked, line, donut and big number, from either table. Pick what t
 - 200 MB a file, 500,000 rows and 1,000 columns in total. A 200,000-row, 12-column file imports in about 5 seconds.
 - Cells that start with `=`, `+`, `-` or `@` get a leading `'` in the saved CSV so a spreadsheet won't run them. Plain numbers such as -5 are left alone.
 - Saving over a file asks first and keeps the old one as `.bak`. A PDF asks first.
-- A report PDF's author property is the username of the person who builds it, which is a work requirement. Dates are empty, and chart pictures carry no properties.
+- A report PDF says "Written by" under the title, and in its author property, with the username of the person who builds it, which is a work requirement. Dates are empty, and chart pictures carry no properties.
 - Settings are kept in `%APPDATA%\CsvWorkbench\settings.json`: options, last folder, window size.
 
 ## Tests
@@ -73,4 +73,5 @@ Bar, column, stacked, line, donut and big number, from either table. Pick what t
 
 ## Changelog
 
+- **0.2.0:** report PDFs print "Written by" and the username under the title.
 - **0.1.0:** first version.
