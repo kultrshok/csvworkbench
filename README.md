@@ -1,12 +1,14 @@
 # CSV Workbench
 
-Version 0.6.0 · runs offline on Windows · Python 3.12 or 3.13
+Version 0.7.0 · runs offline on Windows · Python 3.12 or 3.13 · no Node.js
 
 Import a pile of CSV files, let it repair them and blend them into one list, pick the columns and rows you want, and save a new CSV, a chart or a report.
 
 ## Start
 
-Double-click **CSV Workbench.cmd**, or drop CSV files onto it. The first run installs three pinned, hash-checked packages for your user (no admin rights). Later runs skip that.
+Python 3.12 or 3.13 (64-bit) must already be installed. Double-click **CSV Workbench.cmd**, or drop CSV files onto it. The first run installs three pinned, hash-checked packages for your user from the `wheels` folder that ships with the tool (no admin rights, no internet). Later runs skip that.
+
+Nothing needs Node.js or an internet connection: not the app, the report builder, the setup or the tests. If Python is missing, the launcher says so and stops; it never downloads anything.
 
 ## Use
 
@@ -104,7 +106,8 @@ Bar, column, stacked, line, donut and big number, from either table. Pick what t
 
 ## Limits and safety
 
-- No network use at all. No telemetry. Nothing inside a file is ever run.
+- No network use at all, at setup or at run time. No telemetry. Nothing inside a file is ever run.
+- No Node.js, npm or any JavaScript tooling anywhere.
 - 200 MB a file, 500,000 rows and 1,000 columns in total. A 200,000-row, 12-column file imports in about 5 seconds. Four 100,000-row dumps blend in about 10 seconds.
 - Cells that start with `=`, `+`, `-` or `@` get a leading `'` in the saved CSV so a spreadsheet won't run them. Plain numbers such as -5 are left alone.
 - Saving over a file asks first and keeps the old one as `.bak`. A PDF asks first.
@@ -121,6 +124,7 @@ Every error is caught and written to `%APPDATA%\CsvWorkbench\logs\errors.log` on
 
 ## Changelog
 
+- **0.7.0:** fully offline setup. The pinned packages ship in `wheels\` and the launcher only installs from there. A missing Python stops with a message instead of a download.
 - **0.6.0:** Space used bar, advice on splitting work that's too big, and an error log. A job that fails no longer leaves the app stuck.
 - **0.5.0:** patterns for common IT fields in headers and values, rounded long numbers flagged, shared addresses spotted by network card or serial, faster blending.
 - **0.4.0:** blending chains links across partial exports, keeps every unique value, and can make one row per host and application.
