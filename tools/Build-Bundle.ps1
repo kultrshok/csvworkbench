@@ -58,18 +58,27 @@ try {
 	$python = Join-Path $runtime "python.exe"
 
 	Write-Host "Installing packages from wheels..."
-	Invoke-Checked $python @("-E", "-s", "-m", "pip", "install", "--disable-pip-version-check", "--no-index", "--find-links", (Join-Path $project "wheels"), "--break-system-packages", "--no-warn-script-location", "--no-compile", "-r", (Join-Path $project "requirements.txt"))
+	# -B: .pyc files would carry this computer's folder path into the zip
+	Invoke-Checked $python @("-B", "-E", "-s", "-m", "pip", "install", "--disable-pip-version-check", "--no-index", "--find-links", (Join-Path $project "wheels"), "--break-system-packages", "--no-warn-script-location", "--no-compile", "-r", (Join-Path $project "requirements.txt"))
+
+	# pip's command-line launchers hold this computer's folder path and the app never uses them: move them out of the zip
+	$launchers = Get-ChildItem (Join-Path $runtime "Scripts") -Filter "*.exe" -ErrorAction SilentlyContinue
+	if ($launchers) {
+		$aside = Join-Path $dist ("_old\launchers-" + (Get-Date -Format "yyyyMMdd-HHmmss"))
+		New-Item -ItemType Directory -Force $aside | Out-Null
+		$launchers | Move-Item -Destination $aside
+	}
 
 	Write-Host "Copying the app..."
 	New-Item -ItemType Directory -Force (Join-Path $stage "tools"), (Join-Path $stage "tests") | Out-Null
 	Get-ChildItem (Join-Path $project "tools") -Filter "*.py" | Copy-Item -Destination (Join-Path $stage "tools")
 	Get-ChildItem (Join-Path $project "tests") -File | Copy-Item -Destination (Join-Path $stage "tests")
-	foreach ($file in @("CSV Workbench.cmd", "README.md", "VERSION")) {
+	foreach ($file in @("CSV Workbench.cmd", "README.md", "VERSION", "LICENSE", "THIRD-PARTY-NOTICES.md")) {
 		Copy-Item (Join-Path $project $file) $stage
 	}
 
 	Write-Host "Checking the bundle..."
-	Invoke-Checked $python @("-E", "-s", "-c", "import tkinter, PIL, reportlab; tkinter.Tcl()")
+	Invoke-Checked $python @("-B", "-E", "-s", "-c", "import tkinter, PIL, reportlab; tkinter.Tcl()")
 
 	Compress-Archive -Path $stage -DestinationPath $zip
 	$hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()

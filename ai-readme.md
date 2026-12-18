@@ -74,6 +74,7 @@ The handbook for a session changing this code without the conversation it was bu
 
 ## 8. Changelog
 
+- **0.7.1:** LICENSE (MIT) and THIRD-PARTY-NOTICES.md, both copied into the zip. Build-Bundle runs Python with `-B` (the env var is ignored under `-E`) so no .pyc carrying the build path lands in the zip, and moves pip's `Scripts\*.exe` launchers (which hold that path) to `dist/_old`. Keep the notices table in step with `wheels/` and the bundled Python.
 - **0.7.0:** complete bundle with its own Python (`Build-Bundle.ps1`), offline setup from `wheels/` for source checkouts. Confirmed no Node.js anywhere.
 - **0.6.0:** size bar, split advice, error log.
 - **0.5.0:** IT field patterns for headers and values, rounded ids ignored, shared addresses spotted by `ONE_MACHINE_KINDS`.
