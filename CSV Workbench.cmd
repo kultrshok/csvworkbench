@@ -1,6 +1,17 @@
 @echo off
 rem Starts CSV Workbench. Drop CSV files onto this launcher to import them straight away.
-rem The first run installs the Python packages; later runs skip that.
+rem The first run installs the Python packages from the wheels folder; later runs skip that.
+rem Fully offline: Python 3.12 or newer must already be installed, and pip may only use the wheels folder.
+set "PYOK="
+py -3 -c "import sys; sys.exit(sys.version_info < (3, 12))" >nul 2>nul && set "PYOK=1"
+if not defined PYOK python -c "import sys; sys.exit(sys.version_info < (3, 12))" >nul 2>nul && set "PYOK=1"
+if not defined PYOK (
+	echo Python 3.12 or newer isn't installed. Install it for your user, then run this again. Nothing is downloaded.
+	pause
+	exit /b 1
+)
+set "PIP_NO_INDEX=1"
+set "PIP_FIND_LINKS=%~dp0wheels"
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\Setup-Python.ps1" -ProjectDir "%~dp0." -MinVersion 3.12
 if errorlevel 1 (
 	pause
