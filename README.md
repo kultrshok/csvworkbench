@@ -6,9 +6,11 @@ Import a pile of CSV files, let it repair them and blend them into one list, pic
 
 ## Start
 
-Python 3.12 or 3.13 (64-bit) must already be installed. Double-click **CSV Workbench.cmd**, or drop CSV files onto it. The first run installs three pinned, hash-checked packages for your user from the `wheels` folder that ships with the tool (no admin rights, no internet). Later runs skip that.
+Unzip **CsvWorkbench-<version>-win64.zip** anywhere you can write (Desktop, Documents, a USB stick) and double-click **CSV Workbench.cmd**, or drop CSV files onto it. The zip carries its own Python and packages in `runtime\`, so nothing gets installed, no admin rights are needed, and no internet or Node.js is used. To remove it, delete the folder; settings stay in `%APPDATA%\CsvWorkbench`.
 
-Nothing needs Node.js or an internet connection: not the app, the report builder, the setup or the tests. If Python is missing, the launcher says so and stops; it never downloads anything.
+To build the zip, run `tools\Build-Bundle.ps1` on a computer with uv (build only). It lands in `dist\` with a `.sha256` file beside it.
+
+From a source checkout without `runtime\`, the launcher needs Python 3.12 or 3.13 already installed and installs the pinned packages from `wheels\` only. If Python is missing it says so and stops; it never downloads anything.
 
 ## Use
 
@@ -124,7 +126,7 @@ Every error is caught and written to `%APPDATA%\CsvWorkbench\logs\errors.log` on
 
 ## Changelog
 
-- **0.7.0:** fully offline setup. The pinned packages ship in `wheels\` and the launcher only installs from there. A missing Python stops with a message instead of a download.
+- **0.7.0:** complete bundle: a zip with its own Python and packages, nothing to install, no admin rights, no internet. Source checkouts install only from `wheels\`.
 - **0.6.0:** Space used bar, advice on splitting work that's too big, and an error log. A job that fails no longer leaves the app stuck.
 - **0.5.0:** patterns for common IT fields in headers and values, rounded long numbers flagged, shared addresses spotted by network card or serial, faster blending.
 - **0.4.0:** blending chains links across partial exports, keeps every unique value, and can make one row per host and application.
