@@ -6,6 +6,7 @@ The handbook for a session changing this code without the conversation it was bu
 
 - **Anonymous and unbranded.** No names, handles, emails, employer names, machine names or drive letters in code, comments, docs, tests or commits. Sample data is made up.
 - **Exception:** report PDFs do carry the username of the person who builds them, under the title and as the author property. It's a work requirement, so never remove it. It applies to the output, not to anything in the repo.
+- **Complete bundle, nothing to install.** The tool ships as a zip with its own Python in `runtime\` (built by `tools/Build-Bundle.ps1`). It must run on a machine with nothing extra installed and no admin rights. The launcher uses `runtime\pythonw.exe -E -s` when it's there.
 - **Offline, no Node.js.** No network use of any kind, including setup: the launcher sets `PIP_NO_INDEX=1` and `PIP_FIND_LINKS=wheels`, and stops if Python 3.12+ isn't installed instead of letting `Setup-Python.ps1` download it. Never add Node.js, npm or any package that needs the internet. Tests never touch the network.
 - **Pinned packages with hashes** for Windows 64-bit, Python 3.12 and 3.13. Only Pillow (charts) and reportlab (PDF) are used; the engine is standard library only.
 - **Hostile input.** Size limits on everything, no eval, commands as argument lists, plain-text matching only (never a user pattern), numbers from settings and fields clamped, CSV cells defused on export.
@@ -34,6 +35,7 @@ The handbook for a session changing this code without the conversation it was bu
 | `tools/crash_log.py` | `install(app)`, `record(where, error)`, `explain(error)`, `watch(root, show)`, `run(app, main)`. **Identical copy from Report Prep** |
 | `tools/md_to_pdf.py`, `tools/pdfdoc.py` | Report builder. **Identical copies from Report Prep**: change them there and copy them here |
 | `tools/Setup-Python.ps1` | Python and package setup; copy of the shared one, unchanged (the launcher makes it offline) |
+| `tools/Build-Bundle.ps1` | Builds `dist/CsvWorkbench-<version>-win64.zip`: portable CPython (python-build-standalone via uv, pinned `-PythonVersion`) plus packages from `wheels/` plus the app and tests. uv is for building only |
 | `wheels/` | The pinned wheels for Windows 64-bit, Python 3.12 and 3.13; pip installs only from here |
 
 ## 4. How it works
@@ -52,6 +54,8 @@ The handbook for a session changing this code without the conversation it was bu
 
 ## 5. Recipes
 
+- **New release zip:** bump the version, run `tools/Build-Bundle.ps1`, unzip it somewhere new and run `tests/Run-Tests.cmd` inside it (it uses the bundled Python). Old builds move to `dist/_old`.
+- **Newer Python in the bundle:** pass `-PythonVersion 3.13.x` (keep 3.12 or 3.13 so the wheels match), then test the zip.
 - **Change a package:** update `requirements.txt` with hashes, then refill `wheels/` (run once per Python version):
   `py -3 -m pip download --require-hashes -r requirements.txt --platform win_amd64 --python-version 3.12 --implementation cp --only-binary=:all: -d wheels`. Move old wheels to `_to_delete`, then check the offline install and tests (section 6).
 - **New repair:** cell-level goes in `cleanCell()` (add its first character to the quick test in `readCsv`), row-level in the `readCsv` loop with `parsed.note()`. Add a test.
@@ -61,7 +65,7 @@ The handbook for a session changing this code without the conversation it was bu
 
 ## 6. Testing
 
-`python tests/test_engine.py`, `python tests/test_blend.py` and `python tests/test_gui.py` must all pass before a version bump. Check offline too: install into a fresh venv with `PIP_NO_INDEX=1` and `PIP_FIND_LINKS=wheels`, and run the tests with sockets blocked.
+`python tests/test_engine.py`, `python tests/test_blend.py` and `python tests/test_gui.py` must all pass before a version bump. Check the zip too: unzip it, run its tests with its own Python, a bare PATH and sockets blocked. Check offline too: install into a fresh venv with `PIP_NO_INDEX=1` and `PIP_FIND_LINKS=wheels`, and run the tests with sockets blocked.
 
 ## 7. Backlog
 
@@ -70,7 +74,7 @@ The handbook for a session changing this code without the conversation it was bu
 
 ## 8. Changelog
 
-- **0.7.0:** offline setup from `wheels/`, launcher checks for Python instead of downloading it. Confirmed no Node.js anywhere.
+- **0.7.0:** complete bundle with its own Python (`Build-Bundle.ps1`), offline setup from `wheels/` for source checkouts. Confirmed no Node.js anywhere.
 - **0.6.0:** size bar, split advice, error log.
 - **0.5.0:** IT field patterns for headers and values, rounded ids ignored, shared addresses spotted by `ONE_MACHINE_KINDS`.
 - **0.4.0:** chained links, unique values kept, host and application rows.
