@@ -2,6 +2,8 @@
 
 Version 0.7.1 · runs offline on Windows · Python 3.12 or 3.13 · no Node.js
 
+Part of Twig's Tools: free tools from one IT admin to another.
+
 > **Use at your own risk.** So far this tool has only been tested with made-up sample files. Check what it saves before you rely on it, and keep your original CSVs.
 
 Import a pile of CSV files, let it repair them and blend them into one list, pick the columns and rows you want, and save a new CSV, a chart or a report.
@@ -139,4 +141,4 @@ Every error is caught and written to `%APPDATA%\CsvWorkbench\logs\errors.log` on
 
 ## License
 
-MIT, see `LICENSE`. The bundled Python and packages keep their own licenses; see `THIRD-PARTY-NOTICES.md`.
+MIT, © 2026 Twig's Tools, see `LICENSE`. The bundled Python and packages keep their own licenses; see `THIRD-PARTY-NOTICES.md`.
