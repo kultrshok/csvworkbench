@@ -14,7 +14,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-VERSION = "0.7.1"
+VERSION = "1.0.0"
 
 MAX_FILE_BYTES = 200 * 1024 * 1024
 MAX_ROWS = 500_000

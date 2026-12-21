@@ -1,6 +1,6 @@
 # CSV Workbench
 
-Version 0.7.1 · runs offline on Windows · Python 3.12 or 3.13 · no Node.js
+Version 1.0.0 · runs offline on Windows · Python 3.12 or 3.13 · no Node.js
 
 Part of Twig's Tools: free tools from one IT admin to another.
 
@@ -130,6 +130,7 @@ Every error is caught and written to `%APPDATA%\CsvWorkbench\logs\errors.log` on
 
 ## Changelog
 
+- **1.0.0:** first public release, as part of Twig's Tools. Same app as 0.7.1; the license is held by Twig's Tools.
 - **0.7.1:** MIT license and third-party notices, shipped in the zip too. The build no longer leaves compiled `.pyc` files (which held the build computer's folder path) in the zip.
 - **0.7.0:** complete bundle: a zip with its own Python and packages, nothing to install, no admin rights, no internet. Source checkouts install only from `wheels\`.
 - **0.6.0:** Space used bar, advice on splitting work that's too big, and an error log. A job that fails no longer leaves the app stuck.
