@@ -5,7 +5,7 @@ The handbook for a session changing this code without the conversation it was bu
 ## 1. Rules that apply here
 
 - **Anonymous and unbranded.** No names, handles, emails, employer names, machine names or drive letters in code, comments, docs, tests or commits. Sample data is made up.
-- **Exception:** report PDFs do carry the username of the person who builds them, under the title and as the author property. It's a work requirement, so never remove it. It applies to the output, not to anything in the repo.
+- **Exception:** report PDFs do carry the username of the person who builds them, under the title and as the author property. Never remove it. It applies to the output, not to anything in the repo.
 - **Complete bundle, nothing to install.** The tool ships as a zip with its own Python in `runtime\` (built by `tools/Build-Bundle.ps1`). It must run on a machine with nothing extra installed and no admin rights. The launcher uses `runtime\pythonw.exe -E -s` when it's there.
 - **Offline, no Node.js.** No network use of any kind, including setup: the launcher sets `PIP_NO_INDEX=1` and `PIP_FIND_LINKS=wheels`, and stops if Python 3.12+ isn't installed instead of letting `Setup-Python.ps1` download it. Never add Node.js, npm or any package that needs the internet. Tests never touch the network.
 - **Pinned packages with hashes** for Windows 64-bit, Python 3.12 and 3.13. Only Pillow (charts) and reportlab (PDF) are used; the engine is standard library only.
